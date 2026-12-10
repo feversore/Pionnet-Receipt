@@ -1,0 +1,65 @@
+const { webcrypto } = require('node:crypto')
+const http = require('undici')
+const { readTeamSettings } = require('./local-settings.cjs')
+const { openLocalDatabase, employeeDatabaseFile } = require('./local-db.cjs')
+const { createDevelopmentLogin } = require('./development-login.cjs')
+async function configure(options) {
+  for (const name of ['Request','Response','Headers','fetch']) globalThis[name] ||= http[name]
+  globalThis.Blob ||= require('node:buffer').Blob
+  globalThis.crypto ||= webcrypto
+  globalThis.btoa ||= text=>Buffer.from(text,'binary').toString('base64')
+  const { webGateway } = await import('./gateway.mjs')
+  const teamSettings = options.teamSettings ?? readTeamSettings()
+  return { webGateway, teamSettings, DB:await openLocalDatabase(), employeeDB:options.employeeDB || await openLocalDatabase(employeeDatabaseFile) }
+}
+
+function createLocalApi(options={}) {
+  let runtime
+  const login = createDevelopmentLogin(options)
+  return async function handleLocal(req,res) {
+  try {
+    const remote=(req.socket.remoteAddress || '').replace(/^::ffff:/,'')
+    const loopback=(remote==='::1'||remote.startsWith('127.')) && ['localhost','127.0.0.1','[::1]'].includes(new URL('http://'+req.headers.host).hostname)
+    if (!loopback && !req.socket.encrypted) {
+      const route=(req.originalUrl || req.url).split('?')[0].split('/').pop()
+      const initial=route==='bootstrap'||route==='status'
+      res.writeHead(initial?200:403,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'})
+      res.end(JSON.stringify(initial?(route==='status'?{phase:'idle'}:{ok:true}):{message:'휴대폰에서 실제 인트라넷에 로그인하려면 이 기기가 신뢰하는 HTTPS 개발 주소로 접속해 주세요.'}))
+      return
+    }
+    const { webGateway, teamSettings, DB, employeeDB } = await (runtime ||= configure(options))
+    const headers = new Headers(req.headers)
+    // Local requests do not receive the production dispatcher's trusted identity.
+    headers.delete('oai-authenticated-user-id')
+    const chunks = []
+    let size = 0
+    for await (const chunk of req) {
+      size+=chunk.length
+      if (size>4*1024*1024) {res.writeHead(413).end();return}
+      chunks.push(chunk)
+    }
+    const url = new URL(req.originalUrl || '/api/web'+req.url, (req.socket.encrypted?'https://':'http://')+req.headers.host)
+    const request = new Request(url, { method:req.method,headers,
+      ...(['GET','HEAD'].includes(req.method)?{}:{body:Buffer.concat(chunks)}) })
+    const response = await webGateway(request,{
+      DB, employeeDB, RECEIPT_TEAM_MEMBERS_JSON:teamSettings, OPENAI_API_KEY:process.env.OPENAI_API_KEY,
+      httpClaims:true,RECEIPT_BUDGET_ENTRY_METHOD:process.env.RECEIPT_BUDGET_ENTRY_METHOD,
+      RECEIPT_BUDGET_ENTRY_VERB:process.env.RECEIPT_BUDGET_ENTRY_VERB,
+      RECEIPT_READONLY_TEST_BUDGET:process.env.RECEIPT_READONLY_TEST_BUDGET,
+      RECEIPT_TEST_SAVE_BUDGET:process.env.RECEIPT_TEST_SAVE_BUDGET,
+      RECEIPT_READONLY_TEST_EMPLOYEE:process.env.RECEIPT_READONLY_TEST_EMPLOYEE,
+      localLogin:{codeRequired:!loopback, checkAccess:input=>login.checkAccess(input,loopback), perform:login.perform, close:login.close, waiting:login.waiting},
+      logLoginFailure: trace => console.info('[OpenAI login trace]', JSON.stringify(trace)),
+      OPENAI_OCR_MODEL:process.env.OPENAI_OCR_MODEL,
+      OPENAI_BROWSER_MODEL:process.env.OPENAI_BROWSER_MODEL
+    })
+    res.writeHead(response.status,Object.fromEntries(response.headers))
+    res.end(Buffer.from(await response.arrayBuffer()))
+  } catch {
+    res.writeHead(503,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'})
+    res.end(JSON.stringify({message:'로컬 API를 실행하지 못했습니다.'}))
+  }
+  }
+}
+module.exports = createLocalApi()
+module.exports.createLocalApi = createLocalApi

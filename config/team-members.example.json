@@ -1,0 +1,10 @@
+{
+  "90000001": {
+    "loginId": "demo-card",
+    "name": "테스트 직원",
+    "corporateCard": {
+      "first4": "9999",
+      "last4": "0456"
+    }
+  }
+}

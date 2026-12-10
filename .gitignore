@@ -1,0 +1,14 @@
+node_modules
+
+.parcel-cache/
+dist/
+.env
+.env.*
+!.env.example
+
+/.local-https*/
+/.local-employees.sqlite*
+/.codex/
+/.vscode/
+
+/config/team-members.json
