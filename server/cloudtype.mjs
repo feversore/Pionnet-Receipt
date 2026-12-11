@@ -12,6 +12,7 @@ const clientRoot=fileURLToPath(new URL('../dist/client/',import.meta.url))
 
 export function createReceiptServer(env,root=clientRoot) {
   const assets=serveStatic(root,{index:'index.html',redirect:false,dotfiles:'deny'})
+  let pendingProbe
   async function handle(req,res) {
     // Cloudtype terminates TLS. Use the request host, never a client-supplied identity header.
     const origin='https://'+req.headers.host
@@ -20,7 +21,18 @@ export function createReceiptServer(env,root=clientRoot) {
     res.setHeader('Referrer-Policy','no-referrer')
     if(url.origin!==origin){res.writeHead(400).end();return}
     if(req.method==='GET' || req.method==='HEAD'){
-      if(url.pathname==='/healthz'){res.writeHead(200).end('ok');return}
+      if(url.pathname==='/healthz' || url.pathname==='/readyz'){
+        res.setHeader('Cache-Control','no-store')
+        res.setHeader('Content-Type','text/plain; charset=utf-8')
+        if(url.pathname==='/readyz'){
+          // Share the in-flight query, including the pool's bounded connection wait.
+          try {
+            pendingProbe ??= env.DB.ping().finally(()=>{pendingProbe=null})
+            await pendingProbe
+          } catch {res.writeHead(503).end('unavailable');return}
+        }
+        res.writeHead(200).end('ok');return
+      }
       if(url.pathname!=='/' && !url.pathname.startsWith('/web/')){res.writeHead(404).end();return}
       req.url=url.pathname==='/'?'/index.html':url.pathname.slice(4)
       assets(req,res,()=>res.writeHead(404).end())

@@ -1,7 +1,7 @@
 import {finishClaim} from './claim-completion.mjs'
 import {selectBudget,readBudgetDetail,prepareRows,budgetSelection,budgetMenuMethod,readMethod} from './budget-form.mjs'
 import {one,put,unlockMonth} from './gateway.mjs'
-import {period,learningTestDate,isCardLabel,koreaDay} from '../src/domain/rules.mjs'
+import {period,learningTestDate,isCardLabel,koreaDay,duplicate} from '../src/domain/rules.mjs'
 
 const snapshot=d=>d.summary.map(({id,ledgerDigest})=>[id,ledgerDigest])
 const labels={employee:'청구인',date:'사용일',account:'계정항목',business:'사업자번호',merchant:'상호',net:'공급가액',vat:'부가세',
@@ -83,8 +83,15 @@ export async function advanceHttpClaim({db,s,job,request,entry,checkAccess}){
           period(r.testDate)==='eligible' && r.testDate.slice(0,7)===j.month))
         throw Error('회사 예산의 저장 버튼, 테스트 사용일, 청구 가능 기간을 확인해 주세요.')
     }else if(j.rows.some(r=>period(r.date)!=='eligible' || r.date.slice(0,7)!==j.month || r.first!==j.card.first))throw Error('등록 기간 또는 카드가 변경되었습니다.')
-    if(expected.some((r,i)=>[...detail.summary,...expected.slice(0,i)].some(old=>old.employee===r.employee && old.date===r.date && old.business===r.business &&
-      (j.savePreviousMonthTest?old.method===r.method:old.card===r.card) && old.total===r.total)))throw Error('같은 직원·카드에 중복 청구 후보가 있습니다.')
+    function sameLedgerDetails(old,row){
+      return old.employee===row.employee && old.date===row.date && old.business===row.business &&
+        (j.savePreviousMonthTest?old.method===row.method:old.card===row.card) && old.total===row.total
+    }
+    if(expected.some(r=>detail.summary.some(old=>sameLedgerDetails(old,r))))
+      throw Error('현재 인트라넷에 같은 직원·카드·사용일·사업자번호·금액의 청구가 있습니다. 기존 행을 확인해 주세요.')
+    if(expected.some((r,i)=>expected.slice(0,i).some((old,k)=>sameLedgerDetails(old,r) &&
+      (j.savePreviousMonthTest || duplicate(j.rows[i],j.rows[k])))))
+      throw Error('등록 예정 목록에 중복 청구 후보가 있습니다.')
     await checkAccess()
     // Commit the operation before the one mutating HTTP request. Recovery can only read.
     await change({stage:'submitting',sentAt:Date.now(),mayHaveSaved:true,budgetCode:budget.code,leader,

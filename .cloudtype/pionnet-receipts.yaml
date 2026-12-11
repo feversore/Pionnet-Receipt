@@ -1,0 +1,25 @@
+name: pionnet-receipts
+app: node@24
+options:
+  env:
+    - name: NODE_ENV
+      value: production
+    - name: DATABASE_URL
+      secret: DATABASE_URL
+    - name: PGPASSWORD
+      secret: PGPASSWORD
+    - name: RECEIPT_TEAM_MEMBERS_JSON
+      secret: RECEIPT_TEAM_MEMBERS_JSON
+    - name: OPENAI_API_KEY
+      secret: OPENAI_API_SECRET_KEY
+  ports: 3000
+  install: npm ci --include=dev
+  build: npm run build:client
+  start: npm start
+  healthz: ""
+  buildenv: []
+context:
+  git:
+    url: git@github.com:feversore/Pionnet-Receipt.git
+    ref: refs/heads/main
+  preset: node

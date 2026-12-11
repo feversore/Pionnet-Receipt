@@ -10,7 +10,7 @@
     "build": "npm run build:client && node scripts/build-worker.cjs",
     "start": "node server/cloudtype.mjs",
     "test:login-ui": "node scripts/team-login-preview.cjs",
-    "test": "node tests/local-flow.cjs && node tests/live-flow.cjs && node tests/http-login-test.cjs && node tests/hosted-login-test.cjs && node tests/login-test-api.cjs && node tests/http-claims.cjs"
+    "test": "node tests/local-flow.cjs && node tests/live-flow.cjs && node tests/http-login-test.cjs && node tests/hosted-login-test.cjs && node tests/login-test-api.cjs && node tests/http-claims.cjs && node tests/cloudtype-monitor.mjs"
   },
   "dependencies": {
     "parse5": "7.3.0",

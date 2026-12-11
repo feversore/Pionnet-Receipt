@@ -29,6 +29,7 @@ export default function Workspace({session,restoring,invalidate,logout}) {
   const [failure,setFailure]=useState(null)
   const [restore,setRestore]=useState(0)
   const locked=useRef(false), alive=useRef(true), inputs=useRef({})
+  const selection=useRef(null)
   const request=async(path,data)=>{
     try{return await call(path,data,user.owner)}
     catch(e){
@@ -132,9 +133,9 @@ export default function Workspace({session,restoring,invalidate,logout}) {
   const showTestSave=personalTest && (batch?.job ? batch.job.savePreviousMonthTest : user.admin)
   const processing=Boolean(busy || ['running','done'].includes(batch?.job?.status))
   function choose(key,anchor=null) {setCategory(key);setModal({type:'menu',anchor})}
-  function go(next,back=false){
+  function go(next,back=false,routeCategory=category){
     const nav=window.history
-    const route={owner:user.owner,batchId:batch?.batchId,category,page:next}
+    const route={owner:user.owner,batchId:batch?.batchId,category:routeCategory,page:next}
     if(back && nav.state?.receipt?.from===next && nav.state.receipt.batchId===batch?.batchId){nav.back();return}
     if(!back && next!==page){
       nav.replaceState({...nav.state,receipt:{...nav.state?.receipt,...route,page}},'')
@@ -169,20 +170,41 @@ export default function Workspace({session,restoring,invalidate,logout}) {
       return result.receipts.length?result.receipts:[{source:result.source,index:0,manualReview:true}]
     })
   }
+  function openPicker(kind,replaceConfirmed=false){
+    const other=[...new Set(batch.photos.map(p=>p.category).filter(key=>key!==category))]
+    if(other.length && !replaceConfirmed){
+      const previous=other.includes(batch.lastCategory)?batch.lastCategory:other[0]
+      setModal({type:'switch',kind,other,previous})
+      return
+    }
+    selection.current={snapshot:batch,category,replaceConfirmed}
+    setModal(null)
+    inputs.current[kind]?.click()
+  }
+  function cancelSwitch(){
+    setCategory(modal.previous)
+    go('photos',false,modal.previous)
+  }
   function selectFiles(event) {
     const files=Array.from(event.target.files || [])
+    const picked=selection.current
+    selection.current=null
     event.target.value=''
-    if(!files.length)return
+    if(!files.length || !picked)return
     run(async()=>{
-      await canEdit()
       const snap=await storage.read(user.owner)
+      if(picked.snapshot.batchId!==snap.batchId || picked.snapshot.revision!==snap.revision ||
+        picked.snapshot.job?.id!==snap.job?.id || picked.category!==category)
+        throw Error('사진 목록이 변경되었습니다. 다시 선택해 주세요.')
+      await canEdit()
       const additions=await Promise.all(files.map(photo))
-      const hashes=new Set(snap.photos.map(p=>p.hash))
+      const current=snap.photos.filter(p=>p.category===category)
+      const hashes=new Set(current.map(p=>p.hash))
       const backfilled=new Map()
       let retake=null
       if(additions.some(p=>!hashes.has(p.hash))){
         // Drafts created before thumbnail-time recognition may have no transaction details yet.
-        for(const draft of snap.photos.filter(p=>!p.receipts?.length && !p.recognitionAttempted)){
+        for(const draft of current.filter(p=>!p.receipts?.length && !p.recognitionAttempted)){
           try{backfilled.set(draft.id,await recognize(draft,snap.batchId))}
           catch(e){if(e.status===401 || e.status===403)throw e}
         }
@@ -200,7 +222,7 @@ export default function Workspace({session,restoring,invalidate,logout}) {
           retake={type:'retake',message:e.message}
         }
       }
-      const {batch:next,duplicateCount}=await storage.add(user.owner,user.epoch,additions,category,true,snap,backfilled)
+      const {batch:next,duplicateCount}=await storage.add(user.owner,user.epoch,additions,category,true,snap,backfilled,picked.replaceConfirmed)
       setBatch(next)
       if(page!=='photos')go('photos')
       setModal(duplicateCount?{type:'duplicate',count:duplicateCount,next:retake}:retake)
@@ -292,8 +314,12 @@ export default function Workspace({session,restoring,invalidate,logout}) {
     {page==='photos' && <footer><button className="primary" disabled={processing||!visiblePhotos.length}
       onClick={()=>canReview?go('review'):run(upload,'영수증 판독 중')}>{canReview?'등록 예정 목록 보기':'영수증 업로드'}</button></footer>}
     </div>
-    {modal && !busy && <FlowDialog menu={modal.type==='menu'} anchor={modal.anchor} label={{menu:'사진 추가 방법',duplicate:'중복 영수증',retake:'영수증 재촬영',upload:'판독 결과',done:'등록 결과',test:'예산 조회 테스트 결과',reset:'초기화 확인'}[modal.type]} onClose={()=>modal.type==='done'?go('home'):setModal(modal.next || null)}>
-      {modal.type==='menu' && <PhotoMenuItems onPick={key=>{setModal(null);inputs.current[key]?.click()}}/>}
+    {modal && !busy && <FlowDialog menu={modal.type==='menu'} anchor={modal.anchor} label={{menu:'사진 추가 방법',switch:'계정항목 변경',duplicate:'중복 영수증',retake:'영수증 재촬영',upload:'판독 결과',done:'등록 결과',test:'예산 조회 테스트 결과',reset:'초기화 확인'}[modal.type]} onClose={()=>modal.type==='switch'?cancelSwitch():modal.type==='done'?go('home'):setModal(modal.next || null)}>
+      {modal.type==='menu' && <PhotoMenuItems onPick={openPicker}/>}
+      {modal.type==='switch' && <><h2>계정항목을 변경할까요?</h2>
+        <p>{categories[category]} 영수증을 추가하면 기존 {modal.other.map(k=>categories[k]).join(', ')} 사진과 등록 예정 목록이 삭제됩니다.</p>
+        <button className="primary" onClick={()=>openPicker(modal.kind,true)}>확인</button>
+        <button className="text-button" onClick={cancelSwitch}>취소</button></>}
       {modal.type==='duplicate' && <><h2>중복 영수증</h2><p>이미 목록에 있는 영수증 사진 {modal.count}장을 제외했습니다.</p>
         <button className="primary" onClick={()=>setModal(modal.next || null)}>확인</button></>}
       {modal.type==='retake' && <><h2>영수증 재촬영</h2><p>{modal.message}</p><p>사진을 다시 촬영해 추가하거나 기존 사진으로 다시 시도해 주세요.</p>

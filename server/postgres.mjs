@@ -15,6 +15,9 @@ export function receiptDatabase(pool) {
   }
   return {
     postgres:true,prepare,
+    async ping() {
+      await pool.query({text:'SELECT 1',query_timeout:2000})
+    },
     async batch(steps) {
       const client=await pool.connect()
       try {

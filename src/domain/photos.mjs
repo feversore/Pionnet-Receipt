@@ -3,7 +3,7 @@ import {duplicate, normalize, validDate} from './rules.mjs';
 function sameSlip(row,other){
   if(row.source && row.source===other.source && row.index===other.index)return true;
   if(row.manualReview || other.manualReview || !/^\d{4}$/.test(row.first) || !/^\d{10}$/.test(row.business) ||
-    !validDate(row.date) || !(row.total>0) || !row.approval)return false;
+    !validDate(row.date) || !(row.total>0))return false;
   if(row.cancelled!==other.cancelled || (row.category==='learning')!==(other.category==='learning'))return false;
   return duplicate(row,other)==='same';
 }
@@ -25,25 +25,29 @@ export class Local {
       return s;
     });
   }
-  async add(owner,epoch,photos,category,newSelection=false,snapshot,backfilled=new Map()){
+  async add(owner,epoch,photos,category,newSelection=false,snapshot,backfilled=new Map(),replaceConfirmed=false){
     let duplicateCount=0;
     const batch=await this.change(owner,s=>{
       if(s.epoch!==epoch||s.job || (snapshot && (s.batchId!==snapshot.batchId || s.revision!==snapshot.revision)))throw Error('사진 목록의 현재 상태를 다시 확인해 주세요.');
       for(const draft of s.photos){
         if(backfilled.has(draft.id))Object.assign(draft,{receipts:backfilled.get(draft.id),recognitionProvider:'openai'});
       }
-      const hashes=new Set(s.photos.map(p=>p.hash));
-      const known=s.photos.flatMap(slips);
+      const current=s.photos.filter(p=>p.category===category);
+      if(current.length!==s.photos.length && (!replaceConfirmed || !snapshot))
+        throw Error('다른 계정항목의 영수증이 있습니다. 목록 변경을 먼저 확인해 주세요.');
+      const hashes=new Set(current.map(p=>p.hash));
+      const known=current.flatMap(slips);
       let added=false;
       for(const p of photos){
         const rows=slips(p);
         if(hashes.has(p.hash) || (rows.length && rows.every(row=>known.some(other=>sameSlip(row,other))))){
           duplicateCount++;hashes.add(p.hash);continue;
         }
-        s.photos.push({...p,category});hashes.add(p.hash);known.push(...rows);added=true;
+        current.push({...p,category});hashes.add(p.hash);known.push(...rows);added=true;
       }
       if(!added)return s;
-      if(newSelection)for(const draft of s.photos)draft.parked=draft.category!==category;
+      s.photos=current;
+      if(newSelection)for(const draft of s.photos)draft.parked=false;
       s.lastCategory=category;s.revision++;s.plan=null;return s;
     });
     return {batch,duplicateCount};
@@ -86,6 +90,7 @@ export class Local {
         return receipts.length?[{...photo,result:null,receipts,recognitionProvider:provider,refreshRecognition:false}]:this.keepUnreadable?[{...photo,result:null,receipts:null,recognitionProvider:null}]:[];
       });
       s.plan=plan;
+      s.revision++;
       return s;
     });
   }
@@ -98,7 +103,7 @@ export class Local {
         if(s.plan?.id===job.id && job.nextPlanId)s.plan={...s.plan,id:job.nextPlanId};
         return s;
       }
-      s.photos=s.photos.filter(p=>p.parked).map(p=>({...p,result:null,refreshRecognition:true}));
+      s.photos=[];
       s.plan=null;s.batchId=crypto.randomUUID();s.revision++;
       return s;
     });

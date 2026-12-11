@@ -14,25 +14,27 @@ async function run() {
   try {
     const draft = {id:'draft',hash:'draft-hash'}
     const selected = {id:'new',hash:'new-hash'}
-    await local.add('tester',0,[draft],'meet')
-    const {batch} = await local.add('tester',0,[selected],'lunch',true)
+    const {batch:prior}=await local.add('tester',0,[draft],'meet')
+    await assert.rejects(local.add('tester',0,[selected],'lunch',true,prior))
+    assert.deepEqual((await local.sync('tester',0)).photos.map(p=>p.id),['draft'])
+    const {batch} = await local.add('tester',0,[selected],'lunch',true,prior,new Map(),true)
     assert.deepEqual(batch.photos.filter(p=>!p.parked).map(p=>p.id),['new'])
     const result = {id:'new',status:'eligible'}
     const plan={id:'plan-a',results:[result]}
-    await local.analysis('tester',batch,new Map([['new',[result]]]),plan,'openai')
-    const repeated=await local.add('tester',0,[selected,draft],'lunch',true)
-    assert.equal(repeated.duplicateCount,2)
-    assert.equal(repeated.batch.revision,batch.revision)
-    assert.deepEqual(repeated.batch.photos.map(p=>p.category),['meet','lunch'])
+    const analyzed=await local.analysis('tester',batch,new Map([['new',[result]]]),plan,'openai')
+    const repeated=await local.add('tester',0,[selected],'lunch',true)
+    assert.equal(repeated.duplicateCount,1)
+    assert.equal(repeated.batch.revision,analyzed.revision)
+    assert.deepEqual(repeated.batch.photos.map(p=>p.category),['lunch'])
     assert.deepEqual((await local.sync('tester',0)).plan,plan)
     assert.equal((await local.read('tester')).photos.filter(p=>!p.parked).length,1)
     await local.complete('tester',{id:'plan-a',batchId:batch.batchId,epoch:0,testResult:{readOnly:true},nextPlanId:'plan-b'})
     assert.equal((await local.read('tester')).plan.id,'plan-b')
     await local.complete('tester',{batchId:batch.batchId,epoch:0,receiptIds:['new']})
     const remaining = await local.resume('tester','meet')
-    assert.deepEqual(remaining.photos.filter(p=>!p.parked).map(p=>p.id),['draft'])
+    assert.deepEqual(remaining.photos,[])
     await local.add('tester',0,[selected],'meet',true)
-    assert.equal((await local.read('tester')).photos.filter(p=>!p.parked).length,2)
+    assert.equal((await local.read('tester')).photos.filter(p=>!p.parked).length,1)
     await local.remove('tester','new');await local.remove('tester','draft')
     const empty=await local.sync('tester',0)
     assert.equal(empty.plan,null);assert.deepEqual(empty.photos,[])
@@ -59,9 +61,14 @@ async function run() {
       capture('uncertain',{...slip,approval:''}),capture('shared-and-new',slip,different),capture('new-again',different)],'meet')
     assert.equal(mixed.duplicateCount,3)
     assert.deepEqual(mixed.batch.photos.map(p=>p.id),['original','uncertain','shared-and-new'])
+    const timed={...slip,approval:'',approvedAt:'12:00:09'}
+    const newCategory=await local.add('tester',0,[capture('original',timed),capture('repeat',timed),
+      capture('later',{...timed,approvedAt:'12:01:09'})],'lunch',true,mixed.batch,new Map(),true)
+    assert.equal(newCategory.duplicateCount,1)
+    assert.deepEqual(newCategory.batch.photos.map(p=>p.id),['original','later'])
     await assert.rejects(local.add('tester',0,[draft],'meet',true,three))
   } finally { local.channel?.close() }
-  console.log('통과 · 신규 사진 묶음 분리, 등록 완료 썸네일 제거, 기존 미등록 사진 복원')
+  console.log('통과 · 계정항목 교체 확인, 동일 목록 복원, 시각별 중복 구분, 등록 완료 목록 초기화')
 }
 
 run().catch(error => { console.error(error); process.exitCode = 1 })

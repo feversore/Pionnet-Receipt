@@ -36,10 +36,16 @@ export function duplicate(a,b) {
   if(a.owner!==b.owner||a.last!==b.last||a.first!==b.first)return '';
   if(a.hash&&a.hash===b.hash)return 'same';
   if(a.date!==b.date||a.total!==b.total||!a.business||a.business!==b.business)return '';
-  if(!a.approval||!b.approval)return 'suspect';
-  if(a.approval!==b.approval)return '';
-  for(const k of ['approvedAt','paidAt'])if(a[k]&&b[k]&&a[k].slice(0,Math.min(a[k].length,b[k].length))!==b[k].slice(0,Math.min(a[k].length,b[k].length)))return 'suspect';
-  return 'same';
+  const hasApprovals=Boolean(a.approval && b.approval);
+  if(hasApprovals && a.approval!==b.approval)return '';
+  let sameSecond=false;
+  for(const key of ['approvedAt','paidAt']){
+    if(!a[key] || !b[key])continue;
+    const precision=Math.min(a[key].length,b[key].length);
+    if(a[key].slice(0,precision)!==b[key].slice(0,precision))return hasApprovals?'suspect':'';
+    if(precision===8)sameSecond=true;
+  }
+  return hasApprovals || sameSecond?'same':'suspect';
 }
 export function classify(r,card,records,day=koreaDay()) {
   if(records.some(other=>other.hiddenFromHistory && other.hash===r.hash))return {status:'excluded',reason:'이미 전송된 테스트 영수증입니다.'};

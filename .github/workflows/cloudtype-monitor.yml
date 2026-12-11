@@ -1,0 +1,67 @@
+name: Cloudtype receipt monitor
+on:
+  workflow_dispatch:
+    inputs:
+      recover:
+        description: 두 차례 점검 후 중지 후보이면 앱 재배포 (Cloudtype DB 실행 상태 확인 후 선택)
+        type: boolean
+        default: false
+  schedule:
+    - cron: '3,13,23,33,43,53 * * * *'
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: pionnet-receipts-recovery
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.CLOUDTYPE_MONITOR_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RECEIPT_URL: ${{ vars.CLOUDTYPE_APP_URL }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Probe
+        id: probe
+        run: node scripts/cloudtype-monitor.mjs probe
+      - name: Healthy
+        if: steps.probe.outputs.state == 'healthy'
+        run: echo '앱 및 DB 응답 정상'
+      - name: Decide recovery
+        id: decide
+        if: steps.probe.outputs.state != 'healthy'
+        env:
+          STATE: ${{ steps.probe.outputs.state }}
+          HTTP_CODE: ${{ steps.probe.outputs.code }}
+          MANUAL_RECOVERY: ${{ inputs.recover }}
+          VERIFIED_CODES: ${{ vars.CLOUDTYPE_RECOVERY_CODES }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/cloudtype-monitor.mjs decide
+      - name: Recovery locked
+        if: steps.decide.outputs.locked == 'true'
+        run: |
+          echo "::error::연속 복구 실패 2회. Cloudtype에서 두 서비스 상태를 확인하세요."
+          exit 1
+      - name: Connect deploy key
+        if: steps.decide.outputs.recover == 'true'
+        uses: cloudtype-github-actions/connect@d78b2c8e36a7f51f8d2437a11839df14cde330f9 # v1
+        with:
+          token: ${{ secrets.CLOUDTYPE_TOKEN }}
+          ghtoken: ${{ secrets.GHP_TOKEN }}
+      - name: Redeploy receipt app
+        if: steps.decide.outputs.recover == 'true'
+        uses: cloudtype-github-actions/deploy@43cf563907c5451c12ecc4461bdbf02e61528d1d # v1
+        with:
+          token: ${{ secrets.CLOUDTYPE_TOKEN }}
+          project: feversore/pionnet-receipt
+          stage: main
+          file: .cloudtype/pionnet-receipts.yaml
+      - name: Verify recovery
+        if: steps.decide.outputs.recover == 'true'
+        run: node scripts/cloudtype-monitor.mjs verify
