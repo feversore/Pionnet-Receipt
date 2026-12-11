@@ -21,7 +21,7 @@ export async function put(db,owner,kind,id,record,rev=record.rev){
   return {...data,rev:(rev||0)+1};
 }
 export async function pilotSlot(db,kind,limit){
-  const change=await db.prepare("INSERT INTO web_receipt_state(owner,kind,id,revision,data) VALUES('pilot','quota',?,1,'{}') ON CONFLICT(owner,kind,id) DO UPDATE SET revision=revision+1 WHERE revision<?").bind(kind+'-'+koreaDay(),limit).run();
+  const change=await db.prepare("INSERT INTO web_receipt_state(owner,kind,id,revision,data) VALUES('pilot','quota',?,1,'{}') ON CONFLICT(owner,kind,id) DO UPDATE SET revision=web_receipt_state.revision+1 WHERE web_receipt_state.revision<?").bind(kind+'-'+koreaDay(),limit).run();
   if(!change.meta.changes)throw problem('웹 시험 사용 한도에 도달했습니다.','CREDIT',429);
 }
 const sessionCookie='__Host-pion-web';
