@@ -3,7 +3,12 @@ import login from './http-login-core.cjs'
 const origin='https://world.pionnet.co.kr:8096'
 export const budgetPath='/budget/budgetMgmt.do'
 const utf8=new TextEncoder()
-const base64=bytes=>btoa(String.fromCharCode(...new Uint8Array(bytes)))
+function base64(bytes){
+  const data=new Uint8Array(bytes)
+  let text=''
+  for(let i=0;i<data.length;i+=8192)text+=String.fromCharCode(...data.subarray(i,i+8192))
+  return btoa(text)
+}
 const bytes=text=>Uint8Array.from(atob(text),ch=>ch.charCodeAt(0))
 const expired=()=>Object.assign(Error('비용청구를 위해 같은 회사 아이디로 다시 로그인해 주세요.'),{code:'SESSION_STALE',status:401})
 
@@ -19,13 +24,42 @@ export async function sealSession(secret,employee,state){
   const body=await crypto.subtle.encrypt({name:'AES-GCM',iv},await cipher(secret,employee),utf8.encode(JSON.stringify(state)))
   return {iv:base64(iv),body:base64(body)}
 }
+async function unseal(secret,employee,envelope){
+  const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes(envelope.iv)},await cipher(secret,employee),bytes(envelope.body))
+  return JSON.parse(new TextDecoder().decode(plain))
+}
 export async function openSession(secret,employee,envelope){
   try {
-    const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes(envelope.iv)},await cipher(secret,employee),bytes(envelope.body))
-    const state=JSON.parse(new TextDecoder().decode(plain))
+    const state=await unseal(secret,employee,envelope)
     if(!state.session || !(state.expiresAt>Date.now()))throw expired()
     return state
   } catch {throw expired()}
+}
+
+// Only the original browser can reopen an unconfirmed local save after restart.
+// No login, image, OCR payload or draft is written to the persistent database.
+export function localRecovery(db,secret,owner,device){
+  const context='claim-recheck:'+owner
+  return {
+    async remember(job){
+      const {id,month,batchId,epoch,personalTest,savePreviousMonthTest,budgetCode,leader,before,expected,sentAt}=job
+      const envelope=await sealSession(secret,context,{id,month,batchId,epoch,personalTest,savePreviousMonthTest,
+        budgetCode,leader,before,expected,sentAt,logName:job.logName,rows:job.rows.map(({id,category})=>({id,category}))})
+      await db.prepare("INSERT INTO web_receipt_state(owner,kind,id,revision,data) VALUES(?,'pending-save',?,1,?)")
+        .bind(owner,id,JSON.stringify({device,envelope})).run()
+    },
+    async read(){
+      const record=await db.prepare("SELECT data FROM web_receipt_state WHERE owner=? AND kind='pending-save'").bind(owner).first()
+      if(!record)return null
+      const value=JSON.parse(record.data)
+      if(value.device!==device)return {otherDevice:true}
+      const job=await unseal(secret,context,value.envelope)
+      return {...job,device,transport:'http',mayHaveSaved:true,status:'uncertain',stage:'recheck'}
+    },
+    async forget(id){
+      await db.prepare("DELETE FROM web_receipt_state WHERE owner=? AND kind='pending-save' AND id=?").bind(owner,id).run()
+    }
+  }
 }
 export function budgetClient(state,persist,fetchCompany=fetch){
   return async function request(method,fields=[],options={}){
@@ -33,9 +67,8 @@ export function budgetClient(state,persist,fetchCompany=fetch){
     const params=[['method',method],...fields]
     const encoded=state.charset==='utf-8'?new URLSearchParams(params).toString():
       params.map(([k,v])=>login.koreanFormValue(k)+'='+login.koreanFormValue(v)).join('&')
-    const menuPath={left:'/main/LeftMenu.jsp',top:'/system/menu.do?method=searchUpperMenu'}[options.menu]
-    const get=options.get===true || Boolean(menuPath)
-    const path=menuPath || budgetPath+(get?'?'+encoded:'')
+    const get=options.get===true
+    const path=budgetPath+(get?'?'+encoded:'')
     const resp=await fetchCompany(origin+path,{
       method:get?'GET':'POST',redirect:'manual',signal:AbortSignal.timeout(20000),
       headers:{cookie:login.sessionName+'='+state.session,accept:'text/html',...(get?{}:{origin,referer:origin+budgetPath,'content-type':'application/x-www-form-urlencoded'})},

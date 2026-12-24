@@ -13,8 +13,59 @@ const fresh=(owner,epoch=0)=>({owner,epoch,batchId:crypto.randomUUID(),revision:
 export class Local {
   constructor(dbName=name,{keepUnreadable=false}={}){this.name=dbName;this.keepUnreadable=keepUnreadable;this.channel=typeof BroadcastChannel!=='undefined'?new BroadcastChannel(dbName):null;}
   async db(){if(this.database)return this.database;this.database=await new Promise((resolve,reject)=>{const r=indexedDB.open(this.name,1);r.onupgradeneeded=()=>r.result.createObjectStore('batches',{keyPath:'owner'});r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});return this.database;}
-  async read(owner){const db=await this.db();return new Promise((resolve,reject)=>{const r=db.transaction('batches').objectStore('batches').get(owner);r.onsuccess=()=>resolve(r.result||fresh(owner));r.onerror=()=>reject(r.error);});}
-  async change(owner,fn){const db=await this.db();return new Promise((resolve,reject)=>{const tx=db.transaction('batches','readwrite'),s=tx.objectStore('batches'),request=s.get(owner);let result,error;request.onsuccess=()=>{try{result=fn(request.result||fresh(owner));s.put(result);}catch(e){error=e;tx.abort();}};tx.oncomplete=()=>{this.channel?.postMessage({owner});resolve(result);};tx.onabort=()=>reject(error||tx.error);tx.onerror=()=>reject(tx.error);});}
+  checkSession(batch){
+    if(this.draftId && batch?.draftId!==this.draftId)
+      throw Object.assign(Error('로그인 세션이 변경되었습니다.'),{code:'SESSION_STALE'});
+  }
+  async read(owner){
+    const db=await this.db();
+    const batch=await new Promise((resolve,reject)=>{
+      const r=db.transaction('batches').objectStore('batches').get(owner);
+      r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);
+    });
+    this.checkSession(batch);
+    return batch||fresh(owner);
+  }
+  async change(owner,fn,entering=false){
+    const db=await this.db();
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction('batches','readwrite'),store=tx.objectStore('batches'),request=store.get(owner);
+      let result,error;
+      request.onsuccess=()=>{
+        try{
+          if(!entering)this.checkSession(request.result);
+          result=fn(request.result||fresh(owner),store);
+          if(this.draftId)result.draftId=this.draftId;
+          store.put(result);
+        }catch(e){error=e;tx.abort();}
+      };
+      tx.oncomplete=()=>{this.channel?.postMessage({owner});resolve(result);};
+      tx.onabort=()=>reject(error||tx.error);tx.onerror=()=>reject(tx.error);
+    });
+  }
+  begin({owner,epoch,draftId}){
+    if(!draftId)throw Error('로그인 정보를 다시 확인해 주세요.');
+    this.draftId=draftId;
+    return this.change(owner,(batch,store)=>{
+      if(batch.draftId===draftId && batch.epoch===epoch)return batch;
+      // All tabs at this origin share one login cookie. Drop legacy drafts too.
+      store.clear();
+      return fresh(owner,epoch);
+    },true);
+  }
+  async discard(user){
+    const db=await this.db();
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction('batches','readwrite'),store=tx.objectStore('batches');
+      if(!user)store.clear();
+      else {
+        const r=store.get(user.owner);
+        r.onsuccess=()=>{if(r.result?.draftId===user.draftId)store.delete(user.owner);};
+      }
+      tx.oncomplete=()=>{this.channel?.postMessage({ended:true,draftId:user?.draftId});resolve();};
+      tx.onabort=()=>reject(tx.error);
+    });
+  }
   sync(owner,epoch){
     return this.change(owner,s=>{
       if(s.epoch!==epoch)return fresh(owner,epoch);

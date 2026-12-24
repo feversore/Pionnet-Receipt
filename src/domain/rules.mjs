@@ -12,7 +12,14 @@ export function isCardLabel(value) {
   const label=cleanShop(value).replace(/\s+/g,'').toUpperCase();
   return /^(?:(?:KB국민|KB|국민|신한|삼성|현대|롯데|하나|우리|NH농협|농협|비씨|BC|IBK기업|기업)(?:법인|개인|신용|체크)?카드(?:법인|개인|신용|체크)?|(?:신용|체크|법인|개인)카드|VISA|MASTERCARD|AMEX)$/.test(label);
 }
-export function period(date,day=koreaDay()) {if(!validDate(date))return 'unreadable';if(date>day)return 'future';const m=date.slice(0,7);return day<m+'-26'?'waiting':day>shiftMonth(m,1)+'-15'?'expired':'eligible';}
+const registrationStartDay='16';
+export function period(date,day=koreaDay()) {
+  if(!validDate(date))return 'unreadable';
+  if(date>day)return 'future';
+  const month=date.slice(0,7);
+  if(day<month+'-'+registrationStartDay)return 'waiting';
+  return day>shiftMonth(month,1)+'-15'?'expired':'eligible';
+}
 export function cleanShop(value) {
   // Replace printed symbols before compatibility folding can turn e.g. ™ into letters.
   return String(value ?? '').replace(/[\p{P}\p{S}]+/gu, ' ').normalize('NFKC')
@@ -67,7 +74,7 @@ export function classify(r,card,records,day=koreaDay()) {
   const suspect=records.find(x=>x.id!==r.id&&!x.match&&duplicate(candidate,x)==='suspect');
   if(suspect)return {status:'excluded',reason:'다른 영수증과 중복이 의심됩니다.',match:suspect.id};
   const status=period(r.date,day);
-  return {status:['future','expired'].includes(status)?'excluded':status,reason:status==='future'?'미래 결제일입니다.':status==='expired'?'청구 기간이 마감되었습니다.':status==='waiting'?'해당 사용월의 26일부터 등록할 수 있습니다.':''};
+  return {status:['future','expired'].includes(status)?'excluded':status,reason:status==='future'?'미래 결제일입니다.':status==='expired'?'청구 기간이 마감되었습니다.':status==='waiting'?`해당 사용월의 ${registrationStartDay}일부터 등록할 수 있습니다.`:''};
 }
 export function countsMatch(total,results) {return total===results.length&&new Set(results.map(x=>x.id)).size===total&&results.every(r=>['unreadable','eligible','waiting','excluded'].includes(r.status));}
 export const sum = rows => rows.reduce((n,r)=>n+r.total,0);

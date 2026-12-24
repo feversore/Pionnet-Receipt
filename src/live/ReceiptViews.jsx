@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { categories } from '../domain/rules.mjs'
 import { CategoryIcon } from '../category-icon.jsx'
 
-export function ReceiptHome({user, disabled, category, onCategory, onAdd, onResume}) {
+export function ReceiptHome({user, disabled, category, onCategory, onAdd}) {
   const [expanded,setExpanded]=useState(false)
   const picker=useRef(null), trigger=useRef(null)
   const available = Object.entries(categories).filter(([key]) => user.member && (user.card || key==='learning'))
@@ -28,9 +28,6 @@ export function ReceiptHome({user, disabled, category, onCategory, onAdd, onResu
         </div>
       </div>
       <button className="primary" disabled={disabled || !selected} onClick={onAdd}>영수증 추가</button>
-      {selected && onResume && <div className="entry-links">
-        <button className="text-button" disabled={disabled} onClick={onResume}>영수증 사진 보기</button>
-      </div>}
     </div></>
 }
 

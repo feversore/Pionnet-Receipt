@@ -10,5 +10,7 @@ dist/
 /.local-employees.sqlite*
 /.codex/
 /.vscode/
+/Pionnet-Receipt.code-workspace
 
 /config/team-members.json
+/Pionnet-Config/

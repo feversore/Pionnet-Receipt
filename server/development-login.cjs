@@ -2,23 +2,14 @@ const { createHttpLoginTest } = require('../scripts/http-login-test.cjs')
 
 // Only this development server owns the intranet cookie. A web device can resume
 // its pending form until the timeout, but cannot choose another device's session.
-function createDevelopmentLogin({code, directLogin = createHttpLoginTest()} = {}) {
+function createDevelopmentLogin({directLogin = createHttpLoginTest()} = {}) {
   const pending = new Map()
-  let nextCodeAttempt = 0
   const failure = (code, message, status=409) => Object.assign(Error(message), {code,status})
   function close(device) {
     const run = pending.get(device)
     if (!run) return
     pending.delete(device)
     clearTimeout(run.timer)
-  }
-  function checkAccess(body,loopback) {
-    if (loopback) return
-    if (Date.now() < nextCodeAttempt) throw failure('ACCESS_CODE_RATE_LIMITED','잠시 후 다시 시도해 주세요.',429)
-    if (!code || body.accessCode !== code) {
-      nextCodeAttempt = Date.now()+1500
-      throw failure('ACCESS_CODE_INVALID','개발 PC 터미널의 접속 코드 8자리를 확인해 주세요.',403)
-    }
   }
   async function perform(device, action, body, onVerifiedSession) {
     let run = pending.get(device)
@@ -46,6 +37,6 @@ function createDevelopmentLogin({code, directLogin = createHttpLoginTest()} = {}
       throw error
     } finally { run.busy=false }
   }
-  return {checkAccess,perform,close,waiting:device=>pending.has(device)}
+  return {perform,close,waiting:device=>pending.has(device)}
 }
 module.exports={createDevelopmentLogin}

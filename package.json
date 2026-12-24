@@ -6,11 +6,12 @@
     "dev:mobile:https": "node scripts/mobile-https.cjs",
     "dev:mobile": "node scripts/mobile-https.cjs",
     "dev": "node scripts/mobile-https.cjs",
+    "sheets:check": "node scripts/check-sheets.cjs",
     "build:client": "parcel build src/index.html --dist-dir dist/client --public-url /web/",
     "build": "npm run build:client && node scripts/build-worker.cjs",
     "start": "node server/cloudtype.mjs",
     "test:login-ui": "node scripts/team-login-preview.cjs",
-    "test": "node tests/local-flow.cjs && node tests/live-flow.cjs && node tests/http-login-test.cjs && node tests/hosted-login-test.cjs && node tests/login-test-api.cjs && node tests/http-claims.cjs && node tests/cloudtype-monitor.mjs"
+    "test": "node tests/local-flow.cjs && node tests/live-flow.cjs && node tests/http-login-test.cjs && node tests/hosted-login-test.cjs && node tests/login-test-api.cjs && node tests/http-claims.cjs && node tests/sheet-log.cjs && node tests/cloudtype-monitor.mjs"
   },
   "dependencies": {
     "parse5": "7.3.0",
@@ -23,6 +24,7 @@
     "dotenv": "16.6.1",
     "esbuild": "^0.25.12",
     "fake-indexeddb": "4.0.2",
+    "google-auth-library": "^9.15.1",
     "parcel": "2.16.4",
     "sql.js": "^1.17.0",
     "undici": "^5.29.0"

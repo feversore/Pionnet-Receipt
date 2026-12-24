@@ -28,30 +28,42 @@ async function migration() {
 }
 
 async function mobileAccess(employeeDB,directLogin) {
-  const api=createLocalApi({code:'87654321',employeeDB,directLogin})
+  const api=createLocalApi({employeeDB,directLogin,teamSettings})
   const host='192.168.1.7:3100', origin='https://'+host
-  let cookie=''
-  async function post(route,body={},encrypted=true) {
+  const first={ip:'192.168.1.8',cookie:''}, second={ip:'192.168.1.9',cookie:''}
+  async function post(route,body={},encrypted=true,device=first) {
     const req=Readable.from([Buffer.from(JSON.stringify(body))])
-    req.headers={host,origin,cookie,'content-type':'application/json'}
+    req.headers={host,origin,cookie:device.cookie,'content-type':'application/json'}
     req.method='POST'
     req.originalUrl='/api/web/'+route
-    req.socket={encrypted,remoteAddress:'192.168.1.8'}
+    req.socket={encrypted,remoteAddress:device.ip}
     let status,data
     await api(req,{writeHead(code,headers){
       status=code
-      if(headers['set-cookie'])cookie=headers['set-cookie'].split(';')[0]
+      if(headers['set-cookie'])device.cookie=headers['set-cookie'].split(';')[0]
     },end(bytes){data=JSON.parse(bytes)}})
     return {status,...data}
   }
-  assert.equal((await post('bootstrap')).accessCodeRequired,true)
-  const input={account:'manager',accessCode:'87654321'}
+  assert.deepEqual(await post('bootstrap'),{status:200,ok:true,loginMethod:'http'})
+  const input={account:'manager'}
   assert.equal((await post('connect',input,false)).status,403)
   assert.equal((await post('connect',{...input,account:''})).code,'INVALID_CREDENTIAL_INPUT')
   assert.equal((await post('connect',input)).phase,'credentials')
-  assert.equal((await post('connect',{...input,accessCode:'00000000'})).code,'ACCESS_CODE_INVALID')
-  assert.equal((await post('connect',input)).status,429)
+  const other=(route,body)=>post(route,body,true,second)
+  assert.deepEqual(await other('bootstrap'),{status:200,ok:true,loginMethod:'http'})
+  assert.notEqual(first.cookie,second.cookie)
+  assert.equal((await other('connect',{account:'new-staff'})).phase,'credentials')
+  const results=await Promise.all([
+    post('respond',{account:'manager',password:'test-password'}),
+    other('respond',{account:'new-staff',password:'test-password'})
+  ])
+  for(const result of results)assert.equal(result.loginSucceeded,true)
+  assert.equal((await post('session')).user.card.last,'0456')
+  assert.equal((await other('session')).user.card.last,'0007')
   await post('logout')
+  assert.equal((await post('session')).code,'AUTH')
+  assert.equal((await other('session')).user.card.last,'0007')
+  await other('logout')
 }
 
 async function hostedHttpLogin() {
@@ -89,7 +101,7 @@ async function hostedHttpLogin() {
     if(r.headers.get('set-cookie'))cookie=r.headers.get('set-cookie').split(';')[0]
     return r.json()
   }
-  assert.deepEqual(await post('bootstrap'),{ok:true,loginMethod:'http',accessCodeRequired:false})
+  assert.deepEqual(await post('bootstrap'),{ok:true,loginMethod:'http'})
   assert.equal((await post('connect',{account:' '})).code,'INVALID_CREDENTIAL_INPUT')
   assert.equal(upstream.length,0)
   assert.equal((await post('connect',{account:'manager'})).phase,'credentials')
@@ -138,14 +150,14 @@ async function run() {
   const upstream=[]
   async function directLogin(action,body,state,onVerifiedSession){
     upstream.push(action)
-    assert.equal(body.accessCode,undefined)
     if(action==='start')return {phase:'credentials'}
     assert.equal(body.values.password,'test-password')
     onVerifiedSession?.({session:'fixture-cookie',expiresAt:Date.now()+600000,charset:'utf-8'})
     return {phase:'authenticated',submission:{outcome:'main_redirect'}}
   }
   await mobileAccess(employeeDB,directLogin)
-  assert.deepEqual(upstream,['start'])
+  assert.deepEqual(upstream,['start','start','respond','respond'])
+  upstream.length=0
   const server=createDevServer({employeeDB,directLogin,teamSettings})
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
   const origin='http://127.0.0.1:'+server.address().port
@@ -177,7 +189,7 @@ async function run() {
     }
     await staff('bootstrap')
     assert.equal((await staff('connect',{account:'new-staff'},{origin:'https://elsewhere.invalid'})).status,403)
-    assert.deepEqual(upstream,['start'])
+    assert.deepEqual(upstream,[])
     assert.equal((await login(staff,'new-staff')).card.last,'0007')
     await staff('logout')
     const owner=await login(admin,'manager')
@@ -207,7 +219,7 @@ async function run() {
     await admin('logout')
     assert.equal((await admin('employees',{action:'list'})).status,401)
     assert.equal((await login(admin,'manager')).card.last,'0456')
-    console.log('통과 · 회사 로그인, 사전 등록 없는 세션, 관리자 권한, 팀원 JSON 카드 배정·회수, 휴대폰 접속 코드')
+    console.log('통과 · 회사 로그인, 사전 등록 없는 세션, 관리자 권한, 팀원 JSON 카드 배정·회수, 두 기기 동시 로그인과 세션 분리')
   } finally {await new Promise(resolve=>server.close(resolve))}
 }
 run().catch(error=>{console.error(error);process.exitCode=1})

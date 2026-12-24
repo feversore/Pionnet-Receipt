@@ -33,6 +33,27 @@ function findOpenSSL() {
   throw Error("OpenSSL 실행 파일을 찾을 수 없습니다. Git for Windows의 OpenSSL을 설치하거나 개발 HTTPS 인증서 경로를 설정해 주세요.")
 }
 
+function certificateFiles(folder) {
+  return { cert: path.join(folder, certName), key: path.join(folder, keyName), ca: path.join(folder, caName) }
+}
+
+function certificateStatus(folder, addresses) {
+  const files = certificateFiles(folder)
+  const ca = new X509Certificate(fs.readFileSync(files.ca))
+  const leaf = new X509Certificate(fs.readFileSync(files.cert))
+  const now = Date.now()
+  if (!ca.ca || !leaf.verify(ca.publicKey) || !leaf.checkPrivateKey(createPrivateKey(fs.readFileSync(files.key))) ||
+      !leaf.checkHost("localhost") || !leaf.checkIP("127.0.0.1")) {
+    throw Error("개발 인증서의 서명, 개인 키 또는 로컬 주소를 확인해 주세요.")
+  }
+  if ([ca, leaf].some(c => Date.parse(c.validFrom) > now)) {
+    throw Error("개발 인증서의 유효기간이 시작되지 않았습니다. PC 날짜와 시간을 확인해 주세요.")
+  }
+  if ([ca, leaf].some(c => Date.parse(c.validTo) <= now)) return "인증서 만료"
+  if (addresses.some(ip => !leaf.checkIP(ip))) return "PC의 네트워크 주소 변경"
+  return null
+}
+
 function createCertificates(addresses) {
   const executable = findOpenSSL()
   const staging = fs.mkdtempSync(path.join(project, ".local-https-build-"))
@@ -70,12 +91,28 @@ function createCertificates(addresses) {
       "-extfile", "extensions.cnf", "-out", certName], passphrase)
     openssl(["x509", "-in", "ca.pem", "-outform", "DER", "-out", caName])
     for (const file of temporary) fs.unlinkSync(stagedPath(file))
+    if (certificateStatus(staging, addresses)) throw Error("새 개발 인증서를 검증하지 못했습니다.")
+
+    // Recheck after generation in case another dev server already refreshed the files.
+    let backup
+    if (fs.existsSync(directory)) {
+      const reason = certificateStatus(directory, addresses)
+      if (!reason) return
+      if (!fs.lstatSync(directory).isDirectory()) throw Error("개발 인증서 폴더 경로를 확인해 주세요.")
+      backup = path.join(project, ".local-https-old-" + Date.now() + "-" + randomBytes(4).toString("hex"))
+      fs.renameSync(directory, backup)
+      console.log(reason + "으로 기존 인증서를 백업했습니다. " + backup)
+    }
     try {
       fs.renameSync(staging, directory)
     } catch (error) {
-      // A concurrent launch may have published its own complete certificate set.
-      if (!fs.existsSync(directory)) throw error
+      if (!fs.existsSync(directory)) {
+        if (backup) fs.renameSync(backup, directory)
+        throw error
+      }
+      if (certificateStatus(directory, addresses)) throw error
     }
+    console.log("새 공개 CA 인증서가 생성되었습니다. 접속할 PC와 휴대폰에 새 인증서를 설치해 주세요.")
   } finally {
     if (fs.existsSync(staging)) {
       for (const file of [...temporary, certName, keyName, caName]) {
@@ -95,22 +132,10 @@ function prepareMobileHttps() {
     return { addresses, cert: path.resolve(cert), key: path.resolve(key), ca: null }
   }
 
-  if (!fs.existsSync(directory)) createCertificates(addresses)
-  const files = { addresses, cert: path.join(directory, certName), key: path.join(directory, keyName), ca: path.join(directory, caName) }
-  try {
-    const ca = new X509Certificate(fs.readFileSync(files.ca))
-    const leaf = new X509Certificate(fs.readFileSync(files.cert))
-    const keyMatches = leaf.checkPrivateKey(createPrivateKey(fs.readFileSync(files.key)))
-    const now = Date.now()
-    if (!ca.ca || !leaf.verify(ca.publicKey) || !keyMatches ||
-        [ca, leaf].some(c => Date.parse(c.validFrom) > now || Date.parse(c.validTo) <= now) ||
-        !leaf.checkHost("localhost") || !leaf.checkIP("127.0.0.1") || !addresses.every(ip => leaf.checkIP(ip))) {
-      throw Error()
-    }
-  } catch {
-    throw Error("기존 개발 인증서가 현재 IP와 유효기간에 맞지 않거나 파일이 불완전합니다. 서버를 종료하고 .local-https 폴더 이름을 .local-https-old-날짜로 변경한 뒤 다시 실행하세요. 새 공개 CA를 휴대폰에 설치해야 합니다.")
+  if (!fs.existsSync(directory) || certificateStatus(directory, addresses)) {
+    createCertificates(addresses)
   }
-  return files
+  return { addresses, ...certificateFiles(directory) }
 }
 
 async function main() {

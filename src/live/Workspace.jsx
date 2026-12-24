@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { call } from './api.mjs'
-import { Local, photo } from '../domain/photos.mjs'
+import { photo } from '../domain/photos.mjs'
 import { rowsForPhoto, receiptImage } from '../domain/images.mjs'
 import { BusyOverlay, ErrorPage, FlowDialog } from './FlowFeedback.jsx'
 import { categories, classify, normalize, countsMatch, koreaDay, shiftMonth, period, learningTestDate } from '../domain/rules.mjs'
@@ -16,9 +16,9 @@ function receiptPage(route,user,batch){
   return ['photos','review'].includes(route.page)?'photos':'home'
 }
 
-export default function Workspace({session,restoring,invalidate,logout}) {
+export default function Workspace({session,storage,restoring,invalidate,logout}) {
   const [user,setUser]=useState(session.user)
-  const [storage]=useState(()=>new Local('pionnet-receipts-photos-v1',{keepUnreadable:true}))
+  const [recovery,setRecovery]=useState(null)
   const [batch,setBatch]=useState(null)
   const [page,setPage]=useState('home')
   const [category,setCategory]=useState('')
@@ -31,9 +31,9 @@ export default function Workspace({session,restoring,invalidate,logout}) {
   const locked=useRef(false), alive=useRef(true), inputs=useRef({})
   const selection=useRef(null)
   const request=async(path,data)=>{
-    try{return await call(path,data,user.owner)}
+    try{return await call(path,data,user.owner,user.draftId)}
     catch(e){
-      if(e.status===401 || e.status===403)invalidate(e)
+      if(e.status===401 && ['AUTH','SESSION_STALE'].includes(e.code))invalidate(e)
       throw e
     }
   }
@@ -62,6 +62,7 @@ export default function Workspace({session,restoring,invalidate,logout}) {
       const pending=session.jobs.find(j=>j.epoch===saved.epoch && j.batchId===saved.batchId && (!j.testResult || saved.job?.id===j.id || saved.plan?.id===j.id))
       if(pending)saved=await storage.job(user.owner,pending)
       if(!mounted)return
+      setRecovery(session.jobs.find(j=>j.mayHaveSaved && j.id!==saved.job?.id) || null)
       setBatch(saved);setCategory(saved.photos.length || saved.job ? saved.lastCategory : '')
       if(restoring && saved.job)setPage('review')
       else if(restoring){
@@ -72,19 +73,25 @@ export default function Workspace({session,restoring,invalidate,logout}) {
     }
     init().catch(e=>setError(e.message))
     if(storage.channel)storage.channel.onmessage=async e=>{
-      if(!mounted || e.data.owner!==user.owner)return
-      const next=await storage.read(user.owner)
-      if(mounted){setBatch(next);setModal(null)}
+      if(!mounted)return
+      if(e.data.ended){
+        if(!e.data.draftId || e.data.draftId===user.draftId)invalidate()
+        return
+      }
+      try{
+        const next=await storage.read(user.owner)
+        if(mounted){setBatch(next);setModal(null)}
+      }catch(e){if(mounted && e.code==='SESSION_STALE')invalidate(e)}
     }
-    return ()=>{mounted=false;alive.current=false;storage.channel?.close()}
+    return ()=>{mounted=false;alive.current=false;if(storage.channel)storage.channel.onmessage=null}
   },[user.owner])
 
   useEffect(()=>{
     let active=true
     async function check(){
       if(document.hidden || !active)return
-      try{const r=await call('/session',{},user.owner);if(active){
-        if(r.user.owner!==user.owner || r.user.admin!==user.admin)invalidate()
+      try{const r=await call('/session',{},user.owner,user.draftId);if(active){
+        if(r.user.owner!==user.owner || r.user.draftId!==user.draftId || r.user.admin!==user.admin)invalidate()
         else if(r.user.card?.first!==user.card?.first || r.user.card?.last!==user.card?.last ||
           r.user.member?.employeeId!==user.member?.employeeId || r.user.member?.name!==user.member?.name){
           setUser(r.user);setModal(null);setPage('home')
@@ -97,22 +104,26 @@ export default function Workspace({session,restoring,invalidate,logout}) {
     return ()=>{active=false;clearInterval(timer);document.removeEventListener('visibilitychange',check)}
   },[user])
 
+  const tracked=recovery || batch?.job
   useEffect(()=>{
-    if(!batch?.job || !['running','done'].includes(batch.job.status))return
+    if(!tracked || !['running','done'].includes(tracked.status))return
     let active=true, timer
     async function poll(){
       try {
-        const job=await request('/jobs/'+batch.job.id)
+        const job=await request('/jobs/'+tracked.id)
         if(!active)return
         if(job.status==='running'){timer=setTimeout(poll,1800);return}
         if(job.status==='done'){
           const {show}=await request('/jobs/'+job.id+'/notice')
           if(!active)return
-          const next=await storage.complete(user.owner,job)
+          if(recovery)setRecovery(null)
+          const next=recovery?await storage.read(user.owner):await storage.complete(user.owner,job)
           if(active){
             setBatch(next);setPage(job.testResult?'review':'home')
             if(show)setModal(job.testResult?{type:'test',...job.testResult}:{type:'done',testSave:job.savePreviousMonthTest})
           }
+        }else if(recovery){
+          setRecovery(job)
         }else{
           const next=await storage.job(user.owner,job)
           if(active){setBatch(next);setFailure({title:'저장 결과 확인 중',message:job.error?.message || '인트라넷 저장 결과를 확인하고 있습니다.'})}
@@ -121,7 +132,7 @@ export default function Workspace({session,restoring,invalidate,logout}) {
     }
     poll()
     return ()=>{active=false;clearTimeout(timer)}
-  },[batch?.job?.id,batch?.job?.status,restore])
+  },[tracked?.id,tracked?.status,restore])
 
   const visiblePhotos=(batch?.photos || []).filter(p=>p.category===category)
   const eligible=(batch?.plan?.results || []).filter(r=>r.status==='eligible')
@@ -131,7 +142,7 @@ export default function Workspace({session,restoring,invalidate,logout}) {
   const monthMismatch=selectedMonth && eligible.every(row=>row.date.slice(0,7)!==selectedMonth)
   const testDatesMatch=eligible.every(row=>row.testDate===learningTestDate && row.testDate.slice(0,7)===selectedMonth && period(row.testDate)==='eligible')
   const showTestSave=personalTest && (batch?.job ? batch.job.savePreviousMonthTest : user.admin)
-  const processing=Boolean(busy || ['running','done'].includes(batch?.job?.status))
+  const processing=Boolean(busy || ['running','done'].includes(tracked?.status))
   function choose(key,anchor=null) {setCategory(key);setModal({type:'menu',anchor})}
   function go(next,back=false,routeCategory=category){
     const nav=window.history
@@ -283,14 +294,17 @@ export default function Workspace({session,restoring,invalidate,logout}) {
   const saving=page==='review' && (busy==='인트라넷 등록 중' || ['running','done'].includes(batch?.job?.status))
   if(failure)return <ErrorPage title={failure.title} message={failure.message} onBack={()=>setFailure(null)}/>
   return <><div inert={Boolean(processing)} className={'shell '+(page==='review'?'receipt-page with-action':'')+(saving?' saving-receipts':'')} aria-busy={Boolean(processing)}>
-    <header>{page==='home'?<><span className="brand"><img src={brand} width="28" height="28" alt=""/>파이언넷 비용청구</span>
+    <header>{page==='home'?<><span className="brand"><img src={brand} width="28" height="28" alt=""/>파이언넷 UI/UX 팀 법인카드 청구</span>
         <button className="settings-button" disabled={busy} onClick={()=>go('settings')}><span className="icon app-icon icon-settings" aria-hidden="true"/>설정</button></>:
       <><button className="icon-button" aria-label="돌아가기" disabled={processing}
         onClick={()=>go(page==='admin'?'settings':page==='review'?'photos':'home',true)}><span className="icon app-icon icon-back" aria-hidden="true"/></button><h1>{titles[page]}</h1></>}</header>
     <main>
-      {page==='home' && <ReceiptHome user={user} disabled={!batch||processing} category={category} onCategory={setCategory}
-        onAdd={()=>choose(category)}
-        onResume={()=>go('photos')}/>}
+      {page==='home' && recovery && <div className="account">
+        <p role="status">{processing?'이전 청구의 저장 결과를 확인하고 있습니다.':recovery.error?.message || '이전 청구의 저장 결과를 먼저 확인해 주세요.'}</p>
+        <button className="primary" disabled={processing} onClick={()=>run(async()=>setRecovery(await request('/jobs/'+recovery.id+'/retry')))}>저장 결과 재조회</button>
+      </div>}
+      {page==='home' && !recovery && <ReceiptHome user={user} disabled={!batch||processing} category={category} onCategory={setCategory}
+        onAdd={()=>choose(category)}/>}
       {page==='admin' && user.admin && <UserApproval request={request} run={run} busy={processing}/>}
       {page==='settings' && <Settings user={user} onManage={()=>go('admin')} run={run} busy={processing} onReset={()=>setModal({type:'reset'})} onLogout={logout}/>}
       {page==='photos' && <><PhotoAdd disabled={processing} onClick={e=>choose(category,e.currentTarget)}/>

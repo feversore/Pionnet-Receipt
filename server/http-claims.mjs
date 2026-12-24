@@ -1,5 +1,5 @@
 import {finishClaim} from './claim-completion.mjs'
-import {selectBudget,readBudgetDetail,prepareRows,budgetSelection,budgetMenuMethod,readMethod} from './budget-form.mjs'
+import {selectBudget,readBudgetDetail,prepareRows,budgetSelection,readMethod} from './budget-form.mjs'
 import {one,put,unlockMonth} from './gateway.mjs'
 import {period,learningTestDate,isCardLabel,koreaDay,duplicate} from '../src/domain/rules.mjs'
 
@@ -46,7 +46,7 @@ async function verifySaved(job,fetchDetail){
   const baseline=job.before.rows.length, count=detail.summary.length
   throw Object.assign(Error(`저장 전 ${baseline}건, 현재 ${count}건입니다. ${issue}`),{verificationIssue:issue})
 }
-export async function advanceHttpClaim({db,s,job,request,entry,checkAccess}){
+export async function advanceHttpClaim({db,s,job,request,entry,checkAccess,recovery,onVerified}){
   let j=job
   const change=async patch=>(j=await put(db,s.owner,'job','current',{verificationIssue:null,...j,...patch}))
   try {
@@ -63,10 +63,15 @@ export async function advanceHttpClaim({db,s,job,request,entry,checkAccess}){
     const fetchDetail=async(recheck=false)=>readBudgetDetail(recheck?
       await request('selectBudgetReqMgmtAllData',[['temp_budget_code',budget.code],['leader_yn',j.leader]]):
       await request('selectBudgetReqMgmtData',budget.fields),budget)
-    if(j.mayHaveSaved){
+    async function completeVerified(){
       await verifySaved(j,fetchDetail)
-      return await finishClaim(db,s.owner,j)
+      if(onVerified && !j.personalTest && !j.savePreviousMonthTest){
+        try{await onVerified(j)}
+        catch{throw Error('인트라넷 저장은 확인됐지만 로컬 시트 기록 대기열을 저장하지 못했습니다. 재조회해 주세요.')}
+      }
+      return finishClaim(db,s.owner,j)
     }
+    if(j.mayHaveSaved)return await completeVerified()
     const detail=await fetchDetail()
     if(j.rows.some(r=>!r.merchant?.trim() || isCardLabel(r.merchant)))throw Error('가맹점 상호를 확인할 수 없습니다. 사진을 다시 판독해 주세요.')
     if(budget.expectedEmployee && detail.defaults.temp_emp_no!==budget.expectedEmployee)
@@ -96,10 +101,14 @@ export async function advanceHttpClaim({db,s,job,request,entry,checkAccess}){
     // Commit the operation before the one mutating HTTP request. Recovery can only read.
     await change({stage:'submitting',sentAt:Date.now(),mayHaveSaved:true,budgetCode:budget.code,leader,
       before:{rows:snapshot(detail),total:detail.total,ledgerDigest:true},expected})
+    try{await recovery?.remember(j)}
+    catch{
+      await change({mayHaveSaved:false,stage:'begin'})
+      throw Error('저장 결과 확인에 필요한 정보를 보관하지 못해 청구를 전송하지 않았습니다.')
+    }
     await request('rigistDrawupReqDtlSave',fields)
     await change({stage:'recheck'})
-    await verifySaved(j,fetchDetail)
-    return await finishClaim(db,s.owner,j)
+    return await completeVerified()
   }catch(e){
     if(e.code==='BUSY')return one(db,s.owner,'job','current')
     const stale=e.code==='SESSION_STALE'
@@ -116,19 +125,18 @@ export async function advanceHttpClaim({db,s,job,request,entry,checkAccess}){
 
 export function budgetEntry(env,admin){
   return async(job,request)=>{
-    let route=env.RECEIPT_BUDGET_ENTRY_METHOD, get=env.RECEIPT_BUDGET_ENTRY_VERB==='GET'
-    if(!route){
+    const configured=env.RECEIPT_BUDGET_ENTRY_METHOD
+    if(!configured){
       const pilotBudget=job.savePreviousMonthTest?env.RECEIPT_TEST_SAVE_BUDGET:env.RECEIPT_READONLY_TEST_BUDGET
       if(job.personalTest && admin && /^\d+$/.test(env.RECEIPT_READONLY_TEST_EMPLOYEE||'') &&
           pilotBudget?.startsWith(job.month.replace('-','')+'/'))
         return {...budgetSelection(pilotBudget,job.month),expectedEmployee:env.RECEIPT_READONLY_TEST_EMPLOYEE}
-      for(const menu of ['left','top']){
-        route=budgetMenuMethod(await request('',[],{menu}))
-        if(route)break
-      }
-      get=true
     }
-    if(!readMethod(route))throw Error('회사 메뉴에서 비용청구 예산 선택 화면의 조회 경로를 확인하지 못했습니다.')
+    // 비용관리 → 비용청구 opens the employee's budget selector directly.
+    const route=configured || 'selectBudgetCode'
+    const get=!configured || env.RECEIPT_BUDGET_ENTRY_VERB==='GET' ||
+      (route==='selectBudgetCode' && !env.RECEIPT_BUDGET_ENTRY_VERB)
+    if(!readMethod(route))throw Error('서버에 설정된 비용청구 예산 조회 메서드를 확인해 주세요.')
     return selectBudget(await request(route,[],{get}),job.month)
   }
 }

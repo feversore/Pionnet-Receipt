@@ -4,6 +4,32 @@ require('fake-indexeddb/auto')
 async function run() {
   globalThis.crypto ||= require('node:crypto').webcrypto
   const { Local } = await import('../src/domain/photos.mjs')
+  const first=new Local('session-drafts'),reload=new Local('session-drafts')
+  const user={owner:'same',epoch:0,draftId:crypto.randomUUID()}
+  try{
+    await first.begin(user)
+    const {batch}=await first.add(user.owner,0,[{id:'photo',hash:'h'}],'meet')
+    const result={id:'photo',status:'eligible'}
+    await first.analysis(user.owner,batch,new Map([['photo',[result]]]),{id:'plan',results:[result]},'openai')
+    const restored=await reload.begin(user)
+    assert.equal(restored.photos.length,1)
+    assert.equal(restored.plan.id,'plan')
+    const next={...user,draftId:crypto.randomUUID()}
+    const clean=await reload.begin(next)
+    assert.notEqual(clean.batchId,batch.batchId)
+    assert.deepEqual(clean.photos,[])
+    assert.equal(clean.plan,null)
+    await assert.rejects(first.add(user.owner,0,[{id:'late',hash:'late'}],'meet'),{code:'SESSION_STALE'})
+    await reload.add(user.owner,0,[{id:'new',hash:'new'}],'meet')
+    await first.discard(user)
+    assert.equal((await reload.read(user.owner)).photos.length,1)
+    await reload.discard(next)
+    await assert.rejects(reload.read(user.owner),{code:'SESSION_STALE'})
+    await first.begin(user)
+    await first.add(user.owner,0,[{id:'other',hash:'other'}],'lunch')
+    await reload.begin({...next,owner:'another'})
+    await assert.rejects(first.read(user.owner),{code:'SESSION_STALE'})
+  }finally{first.channel?.close();reload.channel?.close()}
   const {rowsForPhoto}=await import('../src/domain/images.mjs')
   const old={id:'photo-2',index:1,source:'photo',merchant:'신한카드',date:'2026-12-07',total:1200}
   const source={recognitionProvider:'openai',receipts:[old]}

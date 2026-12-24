@@ -35,7 +35,7 @@ async function run(){
   const {webGateway}=await import('../server/gateway.mjs')
   const {safeAction}=await import('../server/agent.mjs')
   const {registration,isAdministrator,manageEmployees}=await import('../server/employees.mjs')
-  const {period,classify,duplicate}=await import('../src/domain/rules.mjs')
+  const {period,classify,duplicate,koreaDay}=await import('../src/domain/rules.mjs')
   const {recognizeOpenAI}=await import('../server/recognition.mjs')
   const origin='https://receipts.example',company='https://world.pionnet.co.kr:8096'
   const db=await openLocalDatabase(),env={DB:db,OPENAI_API_KEY:'fixture',RECEIPT_OWNER_SITE_SUBJECT:'site-owner',
@@ -50,12 +50,18 @@ async function run(){
   assert.equal((await manageEmployees(db,true,{action:'revoke',employee:'admin-fixture'})).status,404)
   await manageEmployees(db,true,{action:'approve',employee:'A01'})
   assert.throws(()=>safeAction({type:'computer_use_approval_request',request:{type:'browser_authentication',credential_origin:'https://example.com'}}))
-  assert.equal(period('2026-12-10','2026-12-25'),'waiting')
+  assert.equal(period('2026-12-10',koreaDay(new Date('2026-12-15T14:59:59Z'))),'waiting')
+  assert.equal(period('2026-12-10',koreaDay(new Date('2026-12-15T15:00:00Z'))),'eligible')
+  assert.equal(period('2026-12-16','2026-12-16'),'eligible')
+  assert.equal(period('2026-12-10','2026-12-25'),'eligible')
   assert.equal(period('2026-12-10','2026-12-26'),'eligible')
   assert.equal(period('2026-12-10','2027-01-15'),'eligible')
   assert.equal(period('2026-12-10','2027-01-16'),'expired')
   assert.equal(period('2026-12-31','2026-12-29'),'future')
   const prior={owner:'A',first:'0456',last:'0007',date:'2026-11-23',business:'1234567890',total:5500,approval:'0012'}
+  const earlyReceipt={...prior,date:'2026-11-01',merchant:'테스트 식당',category:'lunch'}
+  assert.deepEqual(classify(earlyReceipt,prior,[],'2026-11-15'),{status:'waiting',reason:'해당 사용월의 16일부터 등록할 수 있습니다.'})
+  assert.deepEqual(classify(earlyReceipt,prior,[],'2026-11-16'),{status:'eligible',reason:''})
   assert.equal(duplicate(prior,{...prior,approval:''}),'suspect')
   assert.equal(duplicate(prior,{...prior,approval:'0013'}),'')
   const sample=new Blob([Uint8Array.from([137,80,78,71,13,10,26,10])],{type:'image/png'})
@@ -162,7 +168,7 @@ async function run(){
   assert.deepEqual((await post('history',{owner:'other-owner'})).rows,[]);
   assert.equal((await post('card',{first:'0000',last:'1234'})).status,404);
   await post('logout')
-  env.localLogin={checkAccess(){},close(){},perform:async(device,action)=>action==='start'?{phase:'credentials'}:{phase:'authenticated',submission:{outcome:'main_redirect'}}}
+  env.localLogin={close(){},perform:async(device,action)=>action==='start'?{phase:'credentials'}:{phase:'authenticated',submission:{outcome:'main_redirect'}}}
   async function httpLogin(){
     assert.equal((await post('connect',{account:'A01'})).phase,'credentials')
     assert.equal((await post('respond',{account:'A01',password:'http-fixture'})).loginSucceeded,true)
@@ -191,11 +197,16 @@ async function run(){
   loginReport.employee='A01'
   assert.equal((await browserSignIn()).phase,'ready')
   const linkedStarts=browserStarts
+  const originalDraft=(await post('session')).user.draftId
+  assert.ok(originalDraft)
+  assert.equal((await post('session')).user.draftId,originalDraft)
   assert.equal((await post('browser/connect')).phase,'ready')
   assert.equal(browserStarts,linkedStarts)
   await db.prepare("UPDATE web_receipt_state SET data=json_set(data,'$.checked',0),revision=revision+1 WHERE kind='session' AND json_extract(data,'$.employee')='A01'").run()
   assert.equal((await post('session')).code,'SESSION_STALE')
   await httpLogin()
+  assert.notEqual((await post('session')).user.draftId,originalDraft)
+  assert.equal((await post('logout',{},null,{'x-web-draft':originalDraft})).status,401)
   assert.equal((await post('session')).user.remoteBrowserReady,true)
   assert.equal(browserStarts,linkedStarts)
   assert.ok(!JSON.stringify((await db.prepare('SELECT data FROM web_receipt_state').all()).results).match(/http-fixture|browser-fixture/))
@@ -210,6 +221,13 @@ async function run(){
   assert.equal((await post('jobs',{planId:plan.id})).status,'running');
   const job='jobs/'+plan.id;
   await post(job);await post(job);assert.equal((await post(job)).status,'uncertain');assert.equal(saves,1);
+  await db.prepare("UPDATE web_receipt_state SET data=json_set(data,'$.checked',0),revision=revision+1 WHERE kind='session'").run()
+  assert.equal((await post('status')).phase,'stale')
+  await httpLogin()
+  const recoveryJob=(await post('session')).jobs[0]
+  assert.equal(recoveryJob.id,plan.id)
+  assert.equal(recoveryJob.mayHaveSaved,true)
+  assert.equal(recoveryJob.rows,undefined)
   assert.deepEqual((await post('history')).rows,[]);
   await post(job+'/retry');await post(job);assert.equal((await post(job)).status,'done');
   assert.equal(saves,1);assert.equal(reads,2);
@@ -260,7 +278,11 @@ async function run(){
   personalJob=await startTest();await post(personalJob);await post(personalJob);
   assert.equal((await post(personalJob)).testResult.passed,false);
   assert.deepEqual((await post('history')).rows,history.rows);
+  const unsent=await planFor([input])
+  assert.equal((await post('jobs',{planId:unsent.id,budgetMonth:'2026-11'})).status,'running')
   assert.equal((await post('logout')).ok,true)
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM web_receipt_state WHERE kind='plan' OR kind LIKE 'ocr-%'").first()).n,0)
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM web_receipt_state WHERE kind='job'").first()).n,0)
   assert.equal((await post('employees',{action:'list'})).status,401)
   delete env.localLogin
   task=''

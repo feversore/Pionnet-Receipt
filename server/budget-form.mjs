@@ -15,24 +15,9 @@ const val=n=>attr(n,'value')??''
 const findId=(root,id)=>single(nodes(root,n=>attr(n,'id')===id),'청구 목록 또는 합계 표를 확인하지 못했습니다.')
 const cells=row=>(row.childNodes||[]).filter(n=>n.tagName==='td')
 const controls=form=>nodes(form,n=>['input','select','textarea'].includes(n.tagName) && attr(n,'name')!==undefined && attr(n,'disabled')===undefined)
-export function budgetMenuMethod(html){
-  const matches=new Set()
-  for(const n of nodes(parse(html),n=>n.tagName==='a' && text(n).trim()==='비용청구')){
-    for(const value of [attr(n,'href'),attr(n,'onclick')]){
-      if(!value)continue
-      for(const raw of [value,...Array.from(value.matchAll(/['"]([^'"]+)['"]/g),m=>m[1])]){
-        let url
-        try{url=new URL(raw,'https://world.pionnet.co.kr:8096/')}catch{continue}
-        if(url.origin==='https://world.pionnet.co.kr:8096' && url.pathname==='/budget/budgetMgmt.do' &&
-           Array.from(url.searchParams.keys()).join(',')==='method' && readMethod(url.searchParams.get('method')))
-          matches.add(url.searchParams.get('method'))
-      }
-    }
-  }
-  return matches.size===1?[...matches][0]:null
-}
 export const readMethod=value=>typeof value==='string' && /^(?:get|select|search|init|view|list|go|move|form|load|display|open|retrieve|show)[a-zA-Z0-9_]*$/i.test(value) &&
-  !/(save|delete|insert|regist|update|remove)/i.test(value)
+  !/(save|delete|insert|regist|rigist|update|remove)/i.test(value)
+
 function amount(raw){
   const value=raw.replace(/\s*원\s*$/,'').trim()
   need(/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(value) && Number.isSafeInteger(Number(value.replace(/,/g,''))),'청구 금액을 확인하지 못했습니다.')
@@ -42,7 +27,10 @@ export function selectBudget(html,month){
   const root=parse(html),form=single(named(root,'form_budget'),'회사 예산 선택 화면을 확인하지 못했습니다.')
   const label=month.replace('-','')+'/팀별월정기예산/전략기획팀'
   const select=single(named(form,'param_budget_code'),'회사 예산 선택란이 없습니다.')
-  const option=single(nodes(select,n=>n.tagName==='option' && text(n).trim()===label),'이 직원의 해당 월 전략기획팀 예산을 하나로 특정할 수 없습니다.')
+  need(select.tagName==='select' && attr(select,'disabled')===undefined,'회사 예산 선택란을 사용할 수 없습니다.')
+  const option=single(nodes(select,n=>n.tagName==='option' && attr(n,'disabled')===undefined &&
+    attr(n.parentNode,'disabled')===undefined && text(n).trim().replace(/\s*\/\s*/g,'/')===label),
+    '이 직원의 '+label+' 예산을 하나로 특정할 수 없습니다.')
   const selection=budgetSelection(val(option),month)
   const overrides=Object.fromEntries(selection.fields)
   const fields=controls(form).filter(n=>attr(n,'name')!=='method').map(n=>{

@@ -22,16 +22,50 @@ function html(rows){
     '<form name=frm><img onclick="fn_check_asset_no()"><input name=temp_budget_code value="'+budget+'"><input name=leader_yn value=N><table id=add_col>'+
     rows.map(r=>'<tr id=drawup><td>'+inputs(r)+'</td></tr>').join('')+'</table><table id=tbl_sum><tr><td>청구 합계</td><td></td><td></td><td>'+total+' 원</td></tr></table></form>'
 }
+async function testBudgetMenu(budgetEntry,budgetClient,state,Response){
+  const selector=menu.replace(label,'202611 / 팀별월정기예산 / 전략기획팀')
+    .replace('<select name=param_budget_code>','<select name=param_budget_code><option>202610/팀별월정기예산/전략기획팀</option><option>202611/팀별월정기예산/다른팀</option>')
+  let requests=0
+  const request=budgetClient({...state},async()=>{},async(url,options)=>{
+    requests++
+    assert.equal(url,'https://world.pionnet.co.kr:8096/budget/budgetMgmt.do?method=selectBudgetCode')
+    assert.equal(options.method,'GET')
+    assert.equal(options.body,undefined)
+    assert.ok(options.headers.cookie.endsWith('='+state.session))
+    return new Response(selector)
+  })
+  const enter=budgetEntry({},false),job={month:'2026-11'}
+  const selected=await enter(job,request)
+  assert.equal(selected.code,budget)
+  assert.deepEqual(selected.fields,[['param_budget_code',budget]])
+  assert.equal(requests,1)
+  const custom=budgetEntry({RECEIPT_BUDGET_ENTRY_METHOD:'selectFixtureMenu',RECEIPT_BUDGET_ENTRY_VERB:'POST'},false)
+  await custom(job,async(method,fields,options)=>{
+    assert.equal(method,'selectFixtureMenu')
+    assert.equal(options.get,false)
+    return menu
+  })
+  for(const invalid of [
+    menu.replace(label,'202612/팀별월정기예산/전략기획팀'),
+    menu.replace('<option','<option disabled'),
+    menu.replace(budget,budget.replace('전략기획팀','다른팀'))
+  ])await assert.rejects(enter(job,async()=>invalid),/202611|예산 코드/)
+  const unsafe=budgetEntry({RECEIPT_BUDGET_ENTRY_METHOD:'rigistDrawupReqDtlSave'},false)
+  await assert.rejects(unsafe(job,request),/조회 메서드/)
+  assert.equal(requests,1)
+}
 async function main(){
   const {advanceHttpClaim,budgetEntry}=await import('../server/http-claims.mjs')
   const {isCardLabel}=await import('../src/domain/rules.mjs')
   assert.ok(isCardLabel('신한카드'));assert.ok(isCardLabel('[KB 국민 카드]'))
   assert.equal(isCardLabel('신한카드 아트홀'),false)
   const {selectBudget,readBudgetDetail}=await import('../server/budget-form.mjs')
-  const {sealSession,openSession,budgetClient}=await import('../server/company-session.mjs')
-  const {put,one}=await import('../server/gateway.mjs')
-  const {Response}=require('undici')
+  const {sealSession,openSession,budgetClient,localRecovery}=await import('../server/company-session.mjs')
+  const {put,one,webGateway}=await import('../server/gateway.mjs')
+  const {Response,Request}=require('undici')
+  globalThis.Response ||= Response
   const state={session:'fixture-token',charset:'utf-8',expiresAt:Date.now()+600000}
+  await testBudgetMenu(budgetEntry,budgetClient,state,Response)
   const sealed=await sealSession('device-A','employee-A',state)
   assert.ok(!JSON.stringify(sealed).includes('fixture-token'))
   assert.deepEqual(await openSession('device-A','employee-A',sealed),state)
@@ -43,16 +77,18 @@ async function main(){
     return new Response(null,{status:302,headers:{location:'https://elsewhere.invalid'}})
   })
   await assert.rejects(client('selectBudgetReqMgmtData'));assert.equal(calls,1)
-  const config={RECEIPT_BUDGET_ENTRY_METHOD:'selectFixtureMenu'}
-  const entry=budgetEntry(config,false),s={owner:'owner'}
+  const entry=budgetEntry({},false),s={owner:'owner'}
   const selected=selectBudget(menu,'2026-11')
   await assert.rejects(readBudgetDetail(html([]).replace(budget,'another'),selected))
   assert.throws(()=>selectBudget(menu.replace('</select>','<option>'+label+'</option></select>'),'2026-11'))
   const db=await openLocalDatabase()
   let writes=0,lost=false,partialList=false
   const records=[]
-  const request=async(method,fields)=>{
-    if(method==='selectFixtureMenu')return menu
+  const request=async(method,fields,options)=>{
+    if(method==='selectBudgetCode'){
+      assert.equal(options.get,true)
+      return menu
+    }
     if(method==='selectBudgetReqMgmtAllData' && partialList)return html([])
     if(method==='selectBudgetReqMgmtData'||method==='selectBudgetReqMgmtAllData'){
       const displayed=records.map(r=>({...r,...(r.budget_use_method_code==='30' && {card_id:'',firm_name:' '+r.firm_name+' '})}))
@@ -78,7 +114,8 @@ async function main(){
     const previous=await one(db,s.owner,'job','current')
     return put(db,s.owner,'job','current',value,previous?.rev)
   }
-  const run=job=>advanceHttpClaim({db,s,job,request,entry,checkAccess:async()=>{}})
+  const verified=[]
+  const run=job=>advanceHttpClaim({db,s,job,request,entry,checkAccess:async()=>{},onVerified:async j=>verified.push(j.id)})
   const pilot={RECEIPT_READONLY_TEST_BUDGET:budget,RECEIPT_READONLY_TEST_EMPLOYEE:'123'}
   const noMenu=async()=>'<html></html>'
   assert.equal((await budgetEntry(pilot,true)(job('pilot',true),noMenu)).expectedEmployee,'123')
@@ -89,11 +126,13 @@ async function main(){
   assert.equal(wrongEmployee.status,'failed');assert.equal(writes,0)
   const test=await run(await start(job('test',true)))
   assert.equal(test.testResult.readOnly,true);assert.equal(writes,0)
+  assert.deepEqual(verified,[])
   const first=await run(await start(job('first')))
   assert.equal(first.status,'done',first.error?.message)
   assert.equal(writes,1)
   const duplicate=await run(await start(job('duplicate')))
   assert.equal(duplicate.status,'failed');assert.equal(writes,1)
+  assert.deepEqual(verified,['first'])
   const shifted={...job('shifted',true),savePreviousMonthTest:true}
   await assert.rejects(budgetEntry(pilot,true)(shifted,noMenu))
   shifted.rows[0].testDate='2026-11-07'
@@ -111,6 +150,7 @@ async function main(){
   lost=false
   partialList=false
   assert.equal(done.status,'done',done.error?.message);assert.equal(writes,2)
+  assert.deepEqual(verified,['first'])
   const saved=await one(db,s.owner,'registered','shifted')
   assert.equal(saved,null);assert.equal(done.rows,undefined)
   assert.equal(records[1].budget_use_date,shifted.rows[0].testDate);assert.ok(records[1].bigo.includes(shifted.rows[0].date))
@@ -118,7 +158,38 @@ async function main(){
   assert.equal(records[1].biz_no,'');assert.equal(records[1].card_no,'')
   const second=job('second');second.rows[0].date='2026-11-26'
   lost=true
-  const uncertain=await run(await start(second));assert.equal(uncertain.status,'uncertain')
+  const employeeDB=await openLocalDatabase(),secret='1'.repeat(64)
+  const device=require('node:crypto').createHash('sha256').update(secret).digest('hex')
+  const recovery=localRecovery(employeeDB,secret,s.owner,device)
+  second.id=crypto.randomUUID()
+  second.device=device
+  second.logName='모의직원'
+  const uncertain=await advanceHttpClaim({db,s,job:await start(second),request,entry,checkAccess:async()=>{},recovery})
+  assert.equal(uncertain.status,'uncertain')
+  assert.equal((await localRecovery(employeeDB,'other',s.owner,'other-device').read()).otherDevice,true)
+  assert.ok(!JSON.stringify((await employeeDB.prepare('SELECT data FROM web_receipt_state').all()).results).includes('가게second'))
+  const restarted=await openLocalDatabase(),origin='https://receipts.example'
+  await put(restarted,device,'session','browser',{phase:'ready',owner:s.owner,employee:'staff',draftId:crypto.randomUUID(),
+    checked:Date.now(),companySession:await sealSession(secret,'staff',state)})
+  const logged=[]
+  const sheetLog={enqueue:async(j,name,categories)=>logged.push([j.id,name,categories[j.rows[0].category]])}
+  const env={DB:restarted,employeeDB,httpClaims:true,localLogin:{},sheetLog,companyFetch:async(url,options)=>{
+    const method=new URL(url).searchParams.get('method') || new URLSearchParams(options.body).get('method')
+    assert.ok(['selectBudgetCode','selectBudgetReqMgmtAllData','selectBudgetReqMgmtData'].includes(method))
+    return new Response(await request(method,[],{get:options.method==='GET'}))
+  }}
+  const post=async path=>(await webGateway(new Request(origin+'/api/web/'+path,{method:'POST',
+    headers:{origin,cookie:'__Host-pion-web='+secret,'content-type':'application/json'},body:'{}'}),env)).json()
+  const restored=(await post('session')).jobs[0]
+  assert.equal(restored.id,second.id)
+  assert.equal(restored.mayHaveSaved,true)
+  assert.equal(restored.rows,undefined)
+  assert.deepEqual(logged,[])
+  assert.equal((await post('jobs/'+second.id+'/retry')).status,'running')
+  assert.equal((await post('jobs/'+second.id)).status,'done')
+  assert.equal((await post('jobs/'+second.id+'/retry')).status,'done')
+  assert.deepEqual(logged,[[second.id,'모의직원','중식대']])
+  assert.equal(await recovery.read(),null)
   assert.equal(writes,3)
   const retry=await put(db,s.owner,'job','current',{...uncertain,stage:'recheck',status:'running'})
   assert.equal((await run(retry)).status,'done');assert.equal(writes,3)
@@ -127,6 +198,7 @@ async function main(){
   records[0].firm_name='수정된 기존 행'
   const recheck=await put(db,s.owner,'job','current',{...interrupted,stage:'recheck',status:'running'})
   assert.equal((await run(recheck)).status,'uncertain');assert.equal(writes,4)
+  assert.deepEqual(verified,['first',second.id])
   assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM web_receipt_state WHERE kind='registered'").first()).n,0)
   assert.ok(!JSON.stringify((await db.prepare('SELECT data FROM web_receipt_state').all()).results).includes(number))
   const {resetConfirmedTest}=await import('../server/test-history.mjs')

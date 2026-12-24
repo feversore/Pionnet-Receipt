@@ -3,7 +3,6 @@ const https = require('node:https')
 const os = require('node:os')
 const path = require('node:path')
 const fs = require('node:fs/promises')
-const { randomInt } = require('node:crypto')
 const esbuild = require('esbuild')
 const { createLocalApi } = require('../server/local-api.cjs')
 
@@ -13,8 +12,8 @@ const ipv4 = addr => (addr || '').replace(/^::ffff:/,'')
 const mime = {html:'text/html; charset=utf-8',css:'text/css; charset=utf-8',js:'text/javascript; charset=utf-8',png:'image/png',svg:'image/svg+xml'}
 const appPages = new Set(['/','/index.html','/web','/web/','/web/index.html'])
 
-function createDevServer({code,tls,directLogin,employeeDB,teamSettings,loginPreview=false} = {}) {
-  const handleWeb = createLocalApi({code,directLogin,employeeDB,teamSettings})
+function createDevServer({tls,directLogin,employeeDB,teamSettings,loginPreview=false,enableSheetLog=false} = {}) {
+  const handleWeb = createLocalApi({directLogin,employeeDB,teamSettings,enableSheetLog})
   const compiling = new Map()
   function bundle(entry) {
     if (!compiling.has(entry)) {
@@ -72,6 +71,10 @@ function createDevServer({code,tls,directLogin,employeeDB,teamSettings,loginPrev
     if (err.code!=='ENOENT') console.error(err.message)
   })
   const server = tls ? https.createServer(tls,listener) : http.createServer(listener)
+  if(enableSheetLog){
+    server.once('listening',()=>handleWeb.startLog().catch(()=>console.error('로컬 서버 초기화 실패 · 팀원 및 Google Sheets 설정 파일을 확인해 주세요.')))
+    server.once('close',handleWeb.stopLog)
+  }
   return server
 }
 
@@ -79,18 +82,21 @@ async function main(){
   const {RECEIPTS_DEV_TLS_CERT:cert,RECEIPTS_DEV_TLS_KEY:key}=process.env
   if (Boolean(cert)!==Boolean(key)) throw Error('개발 HTTPS 인증서와 개인 키 경로를 함께 설정해 주세요.')
   const tls=cert?{cert:await fs.readFile(cert),key:await fs.readFile(key)}:undefined
-  const code=String(randomInt(10000000,100000000))
-  const server=createDevServer({code,tls})
+  const server=createDevServer({tls,enableSheetLog:true})
   const protocol=tls?'https':'http'
   server.on('error',err=>{
     console.error(err.code==='EADDRINUSE'?'3100 포트를 사용 중입니다. 기존 개발 서버를 종료한 후 다시 실행해 주세요.':err.message)
     process.exitCode=1
   })
   server.listen(3100,'0.0.0.0',()=>{
-    console.log('PC  '+protocol+'://localhost:3100/')
+    console.log('이 PC 전용  '+protocol+'://localhost:3100/')
     const addresses=Object.values(os.networkInterfaces()).flat().filter(n=>!n.internal && privateIP(n.address))
-    for(const ip of new Set(addresses.map(n=>n.address))) console.log('같은 Wi-Fi 휴대폰  '+protocol+'://'+ip+':3100/')
-    console.log('휴대폰 개발 화면 접속 코드  '+code)
+    if(tls && addresses.length) {
+      for(const ip of new Set(addresses.map(n=>n.address))) console.log('같은 사내망의 PC·휴대폰  https://'+ip+':3100/')
+      console.log('각 직원은 본인의 인트라넷 계정으로 로그인해 주세요.')
+    } else if(tls) {
+      console.log('공유할 사설 IPv4 주소가 없습니다. 사내망에 연결한 후 다시 실행해 주세요.')
+    }
   })
 }
 module.exports={createDevServer,main}

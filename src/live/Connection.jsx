@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { call } from './api.mjs'
+import { Local } from '../domain/photos.mjs'
 import { BusyOverlay, ErrorPage, FlowDialog } from './FlowFeedback.jsx'
 import Workspace from './Workspace.jsx'
 import { isAccountField } from '../domain/login.mjs'
@@ -32,6 +33,13 @@ export default function Connection() {
   const [busy,setBusy]=useState(false)
   const timer=useRef(null), expiry=useRef(null), version=useRef(0)
   const pending=useRef(null),locked=useRef(false)
+  const active=useRef(null)
+
+  async function discard(current){
+    const storage=current?.storage || new Local()
+    try{await storage.discard(current?.user)}
+    finally{storage.channel?.close();storage.database?.close()}
+  }
 
   function forget(){
     clearTimeout(expiry.current)
@@ -58,8 +66,17 @@ export default function Connection() {
     if(status.phase==='ready'){
       forget()
       const session=await call('/session')
-      if(id===version.current)setState({phase:'ready',session,restoring:initial,showSuccess:!initial && status.loginSucceeded===true})
+      if(id!==version.current)return
+      const storage=new Local(undefined,{keepUnreadable:true})
+      await storage.begin(session.user)
+      if(id!==version.current){storage.channel?.close();return}
+      active.current={storage,user:session.user}
+      setState({phase:'ready',session,storage,restoring:initial,showSuccess:!initial && status.loginSucceeded===true})
       return
+    }
+    if(initial && ['idle','signed-out','stale','failed'].includes(status.phase)){
+      await discard(null)
+      if(id!==version.current)return
     }
     if(['credentials','main_reached','authenticated'].includes(status.phase)){setState(status);return}
     if(status.phase==='failed' && !initial){fail(status.message,status.code,status);return}
@@ -99,7 +116,7 @@ export default function Connection() {
   }
   useEffect(()=>{
     bootstrap()
-    return stop
+    return ()=>{stop();active.current?.storage.channel?.close()}
   },[])
   async function run(task,useResult=false) {
     if(locked.current)return
@@ -116,14 +133,13 @@ export default function Connection() {
     if(!window.isSecureContext){fail('휴대폰에서 로그인하려면 이 기기가 신뢰하는 HTTPS 개발 주소로 접속해 주세요.');return}
     const form=event.currentTarget
     const account=form.elements.account.value.trim()
-    const accessCode=form.elements.accessCode?.value
     pending.current={account,password:form.elements.password.value,handled:new Set()}
     form.reset()
     setState({phase:'working'})
     expiry.current=setTimeout(()=>fail('로그인 확인 시간이 지났습니다. 다시 시도해 주세요.'),180000)
     const id=version.current
     run(async()=>{
-      const result=await call('/connect',{account,accessCode})
+      const result=await call('/connect',{account})
       if(id!==version.current)return
       if(direct && result.phase==='credentials'){
         const password=pending.current.password
@@ -134,17 +150,26 @@ export default function Connection() {
       return result
     },true)
   }
-  function invalidate(error){
-    if(error?.code==='SESSION_STALE'){
-      stop();setBusy(false);setState({phase:'idle',renewing:true});return
-    }
-    fail(error?.message || '회사 계정을 다시 확인해 주세요.',error?.code)
+  function invalidate(){
+    const current=active.current
+    if(!current || current.storage!==state.storage)return
+    active.current=null
+    stop();setBusy(false);setState({phase:'idle',renewing:true})
+    const id=version.current
+    discard(current).catch(()=>{if(id===version.current)fail('기기의 영수증 목록을 지우지 못했습니다. 화면을 새로고침해 주세요.')})
   }
-  async function logout(){await call('/logout');stop();setBusy(false);setState({phase:'idle'})}
+  async function logout(){
+    const current=active.current
+    try{await call('/logout',{},current?.user.owner,current?.user.draftId)}
+    catch(e){if(e.status!==401)throw e}
+    active.current=null
+    stop();setBusy(false);setState({phase:'idle'})
+    if(current)await discard(current).catch(()=>fail('기기의 영수증 목록을 지우지 못했습니다. 화면을 새로고침해 주세요.'))
+  }
 
   const confirmLogin=()=>setState(current=>({...current,showSuccess:false}))
   if(state.phase==='ready' && !state.showSuccess)
-    return <Workspace key={state.session.user.owner} session={state.session} restoring={state.restoring} invalidate={invalidate} logout={logout}/>
+    return <Workspace key={state.session.user.draftId} storage={state.storage} session={state.session} restoring={state.restoring} invalidate={invalidate} logout={logout}/>
   const returnToLogin=()=>logout().catch(e=>fail(e.message,e.code))
   if(state.phase==='error')return <ErrorPage title={state.title} message={state.message} onBack={()=>config?returnToLogin():bootstrap()}>
     {direct && state.code && <dl className="login-test-details"><dt>오류 코드</dt><dd>{state.code}</dd>
@@ -153,15 +178,14 @@ export default function Connection() {
   </ErrorPage>
   const working=['working','opening','job-auth'].includes(state.phase)
   const loading=busy || working || state.phase==='loading'
-  return <><div className="shell" inert={Boolean(loading || state.showSuccess)} aria-busy={loading}><header><span className="brand"><img src={brand} width="28" height="28" alt=""/>파이언넷 비용청구</span></header>
+  return <><div className="shell" inert={Boolean(loading || state.showSuccess)} aria-busy={loading}><header><span className="brand"><img src={brand} width="28" height="28" alt=""/>파이언넷 UI/UX 팀 법인카드 청구</span></header>
     <main className="onboarding">
       {state.phase==='action' ? <Approval key={state.action.id} action={state.action} busy={busy}
         submit={data=>run(()=>call('/respond',{...data,requestId:state.action.id}))}/> :
           direct && ['main_reached','authenticated'].includes(state.phase) ? <><h1 className="home-title">{state.phase==='main_reached'?'로그인 후 메인 화면 도달 확인':'인트라넷 로그인 확인'}</h1>
             <div className="account"><p role="status">{state.message}</p><button className="secondary" onClick={()=>logout().catch(e=>fail(e.message,e.code))}>다시 로그인</button></div></> :
           <><h1 className="home-title">인트라넷 로그인</h1><form className="account" onSubmit={signIn}>
-            {state.renewing && <p>같은 아이디로 다시 로그인하면 기존 작업을 이어갑니다. <button className="text-button" type="button" onClick={returnToLogin}>다른 계정 사용</button></p>}
-            {config?.accessCodeRequired && <label>개발 PC 접속 코드 8자리<input name="accessCode" inputMode="numeric" pattern="[0-9]{8}" maxLength={8} required autoComplete="off"/></label>}
+            {state.renewing && <p>로그인 세션이 만료되어 사진과 등록 예정 목록을 비웠습니다. <button className="text-button" type="button" onClick={returnToLogin}>다른 계정 사용</button></p>}
             <label>회사 아이디<input name="account" autoComplete="username" autoCapitalize="none" spellCheck={false} disabled={!window.isSecureContext} required/></label>
             <label>비밀번호<input name="password" type="password" autoComplete="current-password" disabled={!window.isSecureContext} required/></label>
             <button className="primary" disabled={busy||state.phase==='loading'||!window.isSecureContext}>확인</button>
