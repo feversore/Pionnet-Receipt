@@ -159,6 +159,5 @@ export class Local {
       return s;
     });
   }
-  reset(owner,epoch){return this.change(owner,()=>fresh(owner,epoch));}
 }
 export async function photo(file){if(file.size>25*1024*1024)throw Error('25MB 이하의 영수증 이미지를 선택해 주세요.');const bytes=await file.arrayBuffer();const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');return {id:crypto.randomUUID(),hash,blob:file,created:new Date().toISOString()};}

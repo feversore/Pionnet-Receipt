@@ -82,7 +82,7 @@ if (activeStage) {
   if (query.has('restored')) document.querySelector('.shell h1')?.focus();
   if(activeStage)writePreview(activeStage, { page: key, category });
 }
-const targets={'login-back':'connect','manage-users':'admin',history:'history','budget-back':'budget','keep-device':'admin-list','revoke-device':'admin',home:'home',photos:'photos',review:'review',settings:'settings',reset:'reset',upload:'upload-done',submit:'saving',remove:'empty',reauth:'connect','error-back':key==='scan-error'||key==='no-eligible'?'photos':'review','cancel-popup':'settings',confirm:key==='done'||key==='reset'?'home':'review',add:key==='home'?'home-menu':'photo-menu',category:'photos',pick:'photos'};
+const targets={'login-back':'connect','manage-users':'admin',history:'history','budget-back':'budget','keep-device':'admin-list','revoke-device':'admin',home:'home',photos:'photos',review:'review',settings:'settings',upload:'upload-done',submit:'saving',remove:'empty',reauth:'connect','error-back':key==='scan-error'||key==='no-eligible'?'photos':'review',confirm:key==='done'?'home':'review',add:key==='home'?'home-menu':'photo-menu',category:'photos',pick:'photos'};
 const captions={'인트라넷 연결':'connecting','다시 연결':'connect','연결 상태 확인':'connecting','다시 로그인':'connect','예산 조회 테스트':'budget-error','예시 판독 결과 확인':'sample-result','회사 로그인 화면 열기 ↗':'connect','취소':'connect'};
 const loadingStates = {
   connecting: { label: '인트라넷 연결 중', next: 'connect.html?success=1' },

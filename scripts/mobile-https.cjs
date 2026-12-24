@@ -80,7 +80,7 @@ function createCertificates(addresses) {
       "-key", "ca-key.enc", "-passin", "stdin", "-out", "ca.pem",
       "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0", "-addext", "keyUsage=critical,keyCertSign,cRLSign"], passphrase)
     fs.writeFileSync(stagedPath(keyName), makeKey({}), { mode: 0o600 })
-    openssl(["req", "-new", "-sha256", "-subj", "/CN=Receipts Mobile Test", "-key", keyName, "-out", "server.csr"])
+    openssl(["req", "-new", "-sha256", "-subj", "/CN=P WORLD Receipts", "-key", keyName, "-out", "server.csr"])
     const names = ["DNS:localhost", "IP:127.0.0.1", ...addresses.map(ip => "IP:" + ip)]
     fs.writeFileSync(stagedPath("extensions.cnf"), [
       "basicConstraints=critical,CA:FALSE", "keyUsage=critical,digitalSignature,keyEncipherment",

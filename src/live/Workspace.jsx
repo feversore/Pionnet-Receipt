@@ -93,7 +93,7 @@ export default function Workspace({session,storage,restoring,invalidate,logout})
       try{const r=await call('/session',{},user.owner,user.draftId);if(active){
         if(r.user.owner!==user.owner || r.user.draftId!==user.draftId || r.user.admin!==user.admin)invalidate()
         else if(r.user.card?.first!==user.card?.first || r.user.card?.last!==user.card?.last ||
-          r.user.member?.employeeId!==user.member?.employeeId || r.user.member?.name!==user.member?.name){
+          r.user.member?.name!==user.member?.name){
           setUser(r.user);setModal(null);setPage('home')
         }
       }}
@@ -294,7 +294,7 @@ export default function Workspace({session,storage,restoring,invalidate,logout})
   const saving=page==='review' && (busy==='인트라넷 등록 중' || ['running','done'].includes(batch?.job?.status))
   if(failure)return <ErrorPage title={failure.title} message={failure.message} onBack={()=>setFailure(null)}/>
   return <><div inert={Boolean(processing)} className={'shell '+(page==='review'?'receipt-page with-action':'')+(saving?' saving-receipts':'')} aria-busy={Boolean(processing)}>
-    <header>{page==='home'?<><span className="brand"><img src={brand} width="28" height="28" alt=""/>파이언넷 UI/UX 팀 법인카드 청구</span>
+    <header>{page==='home'?<><span className="brand"><img src={brand} width="28" height="28" alt=""/>P월드 법인카드 청구</span>
         <button className="settings-button" disabled={busy} onClick={()=>go('settings')}><span className="icon app-icon icon-settings" aria-hidden="true"/>설정</button></>:
       <><button className="icon-button" aria-label="돌아가기" disabled={processing}
         onClick={()=>go(page==='admin'?'settings':page==='review'?'photos':'home',true)}><span className="icon app-icon icon-back" aria-hidden="true"/></button><h1>{titles[page]}</h1></>}</header>
@@ -306,7 +306,7 @@ export default function Workspace({session,storage,restoring,invalidate,logout})
       {page==='home' && !recovery && <ReceiptHome user={user} disabled={!batch||processing} category={category} onCategory={setCategory}
         onAdd={()=>choose(category)}/>}
       {page==='admin' && user.admin && <UserApproval request={request} run={run} busy={processing}/>}
-      {page==='settings' && <Settings user={user} onManage={()=>go('admin')} run={run} busy={processing} onReset={()=>setModal({type:'reset'})} onLogout={logout}/>}
+      {page==='settings' && <Settings user={user} onManage={()=>go('admin')} run={run} busy={processing} onLogout={logout}/>}
       {page==='photos' && <><PhotoAdd disabled={processing} onClick={e=>choose(category,e.currentTarget)}/>
         <div className="gallery">{visiblePhotos.map(p=><Thumbnail key={p.id} entry={p} disabled={processing} onRemove={()=>run(async()=>{await canEdit();setBatch(await storage.remove(user.owner,p.id))})}/>)}
           {Array.from({length:Math.max(0,3-visiblePhotos.length)},(_,i)=><div key={'empty-'+i} className="thumbnail empty-slot" aria-hidden="true"/>)}</div></>}
@@ -328,7 +328,7 @@ export default function Workspace({session,storage,restoring,invalidate,logout})
     {page==='photos' && <footer><button className="primary" disabled={processing||!visiblePhotos.length}
       onClick={()=>canReview?go('review'):run(upload,'영수증 판독 중')}>{canReview?'등록 예정 목록 보기':'영수증 업로드'}</button></footer>}
     </div>
-    {modal && !busy && <FlowDialog menu={modal.type==='menu'} anchor={modal.anchor} label={{menu:'사진 추가 방법',switch:'계정항목 변경',duplicate:'중복 영수증',retake:'영수증 재촬영',upload:'판독 결과',done:'등록 결과',test:'예산 조회 테스트 결과',reset:'초기화 확인'}[modal.type]} onClose={()=>modal.type==='switch'?cancelSwitch():modal.type==='done'?go('home'):setModal(modal.next || null)}>
+    {modal && !busy && <FlowDialog menu={modal.type==='menu'} anchor={modal.anchor} label={{menu:'사진 추가 방법',switch:'계정항목 변경',duplicate:'중복 영수증',retake:'영수증 재촬영',upload:'판독 결과',done:'등록 결과',test:'예산 조회 테스트 결과'}[modal.type]} onClose={()=>modal.type==='switch'?cancelSwitch():modal.type==='done'?go('home'):setModal(modal.next || null)}>
       {modal.type==='menu' && <PhotoMenuItems onPick={openPicker}/>}
       {modal.type==='switch' && <><h2>계정항목을 변경할까요?</h2>
         <p>{categories[category]} 영수증을 추가하면 기존 {modal.other.map(k=>categories[k]).join(', ')} 사진과 등록 예정 목록이 삭제됩니다.</p>
@@ -344,9 +344,6 @@ export default function Workspace({session,storage,restoring,invalidate,logout})
       {modal.type==='test' && <><h2>{modal.readOnly?'예산 조회 완료':'테스트 결과'}</h2>
         <p>{modal.readOnly ? `${modal.month} 전략기획팀 청구 내역 ${modal.count}건을 확인했습니다. 영수증 결제월이 달라 저장 요청을 보내지 않았습니다.` : modal.alert}</p>
         <button className="primary" onClick={()=>go('home')}>확인</button></>}
-      {modal.type==='reset' && <><h2>사용내역 초기화</h2><p>현재 작업 사진과 등록 예정 목록을 비울까요?</p><button className="primary" onClick={()=>run(async()=>{
-        const r=await request('/reset');setUser(r.user);setBatch(await storage.reset(user.owner,r.user.epoch));go('home')
-      })}>초기화</button><button className="text-button" onClick={()=>setModal(null)}>취소</button></>}
     </FlowDialog>}
     {saving?<span className="saving-announcement" role="status">인트라넷 등록 중</span>:busy && <BusyOverlay label={busy}/>}</>
 }

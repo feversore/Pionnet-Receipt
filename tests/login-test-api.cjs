@@ -110,8 +110,8 @@ async function hostedHttpLogin() {
   assert.equal((await post('session')).user.admin,false)
   const manager=(await post('session')).user
   assert.equal(manager.card.last,'0456')
-  assert.equal(manager.member.employeeId,'90000001')
-  assert.ok(!JSON.stringify(manager).includes('90000002'))
+  assert.deepEqual(manager.member,{name:'테스트 관리자'})
+  assert.doesNotMatch(JSON.stringify(manager),/90000001|90000002|manager/)
   assert.equal((await post('card',{first:'9999',last:'0007'})).code,'NOT_FOUND')
   await db.prepare("INSERT INTO web_receipt_state(owner,kind,id,revision,data) VALUES(?,'profile','card',1,?)")
     .bind(manager.owner,JSON.stringify({epoch:4,card:{first:'8888',last:'7777'}})).run()

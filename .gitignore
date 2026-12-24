@@ -2,15 +2,38 @@ node_modules
 
 .parcel-cache/
 dist/
+
+# Local environment and editors
 .env
 .env.*
 !.env.example
-
-/.local-https*/
-/.local-employees.sqlite*
 /.codex/
 /.vscode/
 /Pionnet-Receipt.code-workspace
+.DS_Store
+Thumbs.db
 
-/config/team-members.json
+# Local employee data, service credentials and backup copies
+/.local-employees.sqlite*
 /Pionnet-Config/
+team-members*.json*
+!/config/team-members.example.json
+google-service-account*.json*
+google-sheets*.json*
+pionnet-receipt*-????????????.json
+*.key
+
+# Local HTTPS certificates and exported private keys
+/.local-https*/
+*-key.pem
+*.key.pem
+*.p12
+*.pfx
+
+# Temporary browser profiles and login diagnostics
+/work/.loading-chrome-*/
+receipt-login-items-*/
+events.sse
+*.har
+*.otlp.json
+*.log

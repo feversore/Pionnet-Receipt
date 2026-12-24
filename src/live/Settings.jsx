@@ -1,13 +1,12 @@
 import React, { useEffect, useState } from 'react'
 
-export default function Settings({user,onManage,run,onReset,onLogout,busy}) {
+export default function Settings({user,onManage,run,onLogout,busy}) {
   return <div className="account settings">
     <div className="setting-row"><span>인트라넷 연결</span><span className="connection"><i aria-hidden="true"/>ON</span></div>
-    {user.member && <div className="setting-row"><span>팀원</span><span>{user.member.name} · {user.member.employeeId}</span></div>}
+    {user.member && <div className="setting-row"><span>이름</span><span>{user.member.name}</span></div>}
     <div className="setting-row"><span>법인카드</span><span>{user.card ? user.card.first+' •••• •••• '+user.card.last : '배정된 카드 없음'}</span></div>
     {user.admin && <button className="text-button" onClick={onManage}>사용자 승인 관리</button>}
-    <div className="actions"><button className="secondary" disabled={busy} onClick={onReset}>사용내역 초기화</button>
-      <button className="text-button" disabled={busy} onClick={()=>run(onLogout)}>로그아웃</button></div>
+    <div className="actions"><button className="text-button" disabled={busy} onClick={()=>run(onLogout)}>로그아웃</button></div>
   </div>
 }
 export function UserApproval({request,run,busy}) {

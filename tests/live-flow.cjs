@@ -232,7 +232,9 @@ async function run(){
   await post(job+'/retry');await post(job);assert.equal((await post(job)).status,'done');
   assert.equal(saves,1);assert.equal(reads,2);
   assert.equal((await post(job+'/retry')).status,'done');
-  assert.equal((await post('reset')).user.epoch,1);
+  assert.equal((await post('reset')).status,404);
+  const {epoch}=(await post('session')).user;
+  assert.equal(epoch,0);
   const history=await post('history');
   assert.deepEqual(history.rows,[]);
   assert.equal(saves,1);
@@ -242,14 +244,14 @@ async function run(){
   const newBatch=crypto.randomUUID();
   const reupload=await post('recognitions?batch='+newBatch,photo);
   assert.equal(reupload.cached,false);
-  const revised=await post('plans',{batchId:newBatch,epoch:1,rows:[{...rows[0],source:reupload.source,category:'meet'}]});
+  const revised=await post('plans',{batchId:newBatch,epoch,rows:[{...rows[0],source:reupload.source,category:'meet'}]});
   assert.equal(revised.results[0].status,'eligible');assert.equal(saves,1);
   assert.ok(!JSON.stringify(stored).includes('synthetic-fixture'))
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM claim_lock').first()).n,0)
   personalRun=true;
   const ocr=await post('recognitions',Uint8Array.from([...photo,99]));
   const input={id:crypto.randomUUID(),source:ocr.source,index:0,category:'learning',date:'2026-11-06',merchant:'변경',total:1};
-  const planFor=(items)=>post('plans',{batchId:crypto.randomUUID(),epoch:1,rows:items});
+  const planFor=(items)=>post('plans',{batchId:crypto.randomUUID(),epoch,rows:items});
   assert.equal((await planFor([input,{...input,id:crypto.randomUUID(),category:'lunch'}])).status,409);
   assert.equal((await planFor([{...input,category:'lunch'}])).results[0].status,'unreadable');
   async function startTest(){

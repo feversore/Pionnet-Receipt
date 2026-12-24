@@ -41,7 +41,7 @@ export function mySiteIdPage(request) {
 
   return new Response(`<!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>내 사이트 식별값 · 파이언넷 UI/UX 팀 법인카드 청구</title>
+<title>내 사이트 식별값 · P월드 법인카드 청구</title>
 <style nonce="${nonce}">
   body { margin: 0; color: #181818; font: 1rem/1.6 system-ui, sans-serif; }
   main { max-width: 28rem; margin: 3rem auto; padding: 0 1rem; }

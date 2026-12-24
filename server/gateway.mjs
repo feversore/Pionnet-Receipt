@@ -214,7 +214,7 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
   const profile=await one(db,owner,'profile','card')||{epoch:0};
   const member=teamMemberFor(env.RECEIPT_TEAM_MEMBERS_JSON,s.employee);
   const card=member?.card ? {owner,...member.card} : null;
-  const user={owner,draftId:s.draftId,card,member:member && {employeeId:member.employeeId,name:member.name},epoch:profile.epoch,connected:true,remoteBrowserReady:Boolean(s.session && s.claimant),admin:permission.admin,employee:s.employee};
+  const user={owner,draftId:s.draftId,card,member:member && {name:member.name},epoch:profile.epoch,connected:true,remoteBrowserReady:Boolean(s.session && s.claimant),admin:permission.admin};
   const recovery=env.localLogin && env.httpClaims && env.employeeDB ? localRecovery(env.employeeDB,secret,owner,device) : null;
   let job=await one(db,owner,'job','current');
   if(recovery && !job && (path==='/session' || path.startsWith('/jobs'))){
@@ -245,12 +245,6 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
     try{await pilotSlot(db,'browser-turns',60);await sendTask(key,s.session,loginTask());}
     catch(e){await update({phase:'failed',message:e.message});throw e;}
     return ok({phase:'working'});
-  }
-  if(path==='/reset'){
-    if(unfinished)throw problem('진행 중인 청구 결과를 먼저 확인해 주세요.');
-    const epoch=profile.epoch+1;
-    await put(db,owner,'profile','card',{epoch},profile.rev);
-    return ok({user:{...user,epoch}});
   }
   if(Date.now()-s.checked>600000&&!unfinished)throw problem('인트라넷 연결을 다시 확인해 주세요.','AUTH',401);
   // Submitted jobs can still be reconciled after a card assignment changes.

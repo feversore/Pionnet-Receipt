@@ -178,7 +178,7 @@ export default function Connection() {
   </ErrorPage>
   const working=['working','opening','job-auth'].includes(state.phase)
   const loading=busy || working || state.phase==='loading'
-  return <><div className="shell" inert={Boolean(loading || state.showSuccess)} aria-busy={loading}><header><span className="brand"><img src={brand} width="28" height="28" alt=""/>파이언넷 UI/UX 팀 법인카드 청구</span></header>
+  return <><div className="shell" inert={Boolean(loading || state.showSuccess)} aria-busy={loading}><header><span className="brand"><img src={brand} width="28" height="28" alt=""/>P월드 법인카드 청구</span></header>
     <main className="onboarding">
       {state.phase==='action' ? <Approval key={state.action.id} action={state.action} busy={busy}
         submit={data=>run(()=>call('/respond',{...data,requestId:state.action.id}))}/> :
