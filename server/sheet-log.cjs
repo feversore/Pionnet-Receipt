@@ -33,7 +33,7 @@ function logEntry(job,name,categories){
     const category=categories[job.rows[i].category]
     if(!category || item.date.slice(0,7)!==job.month || !/^\d{4}$/.test(item.last) ||
        !Number.isSafeInteger(item.total) || item.total<=0 || !item.merchant)throw Error('FIELDS')
-    return [time,name,category,item.date,item.merchant,item.total,item.last,job.id+':'+i]
+    return [time,name,category,item.date,item.merchant,item.total,item.last,job.id+':'+(job.rows[i].logIndex??i)]
   })
   return {month:job.month,rows}
 }
@@ -68,6 +68,12 @@ function createSheetLog(db,config,{api:provided,key,warn=console.warn}={}){
     return busy
   }
   return {
+    async check(){
+      key ||= loadKey()
+      if(!provided)api ||= client(config)
+      // Exercise the durable write path without creating a log row.
+      await db.prepare("INSERT INTO web_receipt_state VALUES('local','sheets-check','write',1,'{}') ON CONFLICT(owner,kind,id) DO UPDATE SET revision=revision+1").run()
+    },
     async enqueue(job,name,categories){
       if(!job.mayHaveSaved || job.personalTest || job.savePreviousMonthTest)return
       const entry={...config,...logEntry(job,name,categories)}

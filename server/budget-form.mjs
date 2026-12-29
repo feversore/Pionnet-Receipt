@@ -1,5 +1,5 @@
 import {parse} from 'parse5'
-import {categories} from '../src/domain/rules.mjs'
+import {categories,businessValid} from '../src/domain/rules.mjs'
 
 const attr=(n,k)=>n.attrs?.find(a=>a.name===k)?.value
 const text=n=>n.nodeName==='#text'?n.value:(n.childNodes||[]).map(text).join('')
@@ -118,29 +118,22 @@ export function prepareRows(detail,job){
   for(const row of job.rows){
     const account=single(detail.accounts.filter(x=>x.label===categories[row.category]),'계정항목을 특정할 수 없습니다.')
     need(detail.assets[account.index]==='N','자산번호 확인이 필요한 계정은 자동 등록할 수 없습니다.')
-    const personal=row.category==='learning'
-    const choice=single(detail.methods.filter(x=>x.label===(personal?'개인카드':'법인('+job.card.last+')')),'사용할 카드를 하나로 특정할 수 없습니다.')
+    const matching=detail.methods.filter(x=>x.label==='법인('+job.card.last+')' &&
+      x.value.split(';')[1]?.startsWith(job.card.first) && x.value.split(';')[1]?.endsWith(job.card.last))
+    const choice=single(matching,'배정된 법인카드를 인트라넷에서 확인할 수 없습니다. 관리자에게 문의해 주세요.')
     const [method,number='']=choice.value.split(';'),code=method.slice(0,2),card=method.slice(2)
-    need(/^\d{8}$/.test(method) && (personal?code==='30' && !number:code==='20' && !['000000','999999'].includes(card) && /^\d{13,19}$/.test(number) && number.startsWith(job.card.first) && number.endsWith(job.card.last)),'직원의 카드 정보와 회사 사용구분이 일치하지 않습니다.')
-    if(!personal){
-      const business=row.business||'',weights=[1,3,7,1,3,7,1,3,5]
-      const check=weights.reduce((n,w,i)=>n+w*Number(business[i]),Math.floor(Number(business[8])*5/10))
-      need(/^\d{10}$/.test(business) && (10-check%10)%10===Number(business[9]),'사업자번호를 확인해 주세요.')
-    }
-    const net=personal?row.total:row.net??(row.vat!=null?row.total-row.vat:Math.round(row.total/1.1)),vat=row.total-net
-    need(Number.isSafeInteger(net) && net>=0 && vat>=0 && (personal || (row.vat==null||row.vat===vat)),'전표 금액과 부가세가 일치하지 않습니다.')
-    const exempt=personal
-    const r={...detail.defaults,check:'Y',chk_check:'Y',budget_use_date:row.date,acct_attr_id:account.value,biz_no:personal?'':row.business,
-      firm_name:row.merchant,budget_req_amt:String(net),additional_tax:String(vat),budget_req_sum_amt:String(row.total),tax_yn:exempt?'Y':'N',
+    need(/^\d{8}$/.test(method)&&code==='20'&&!['000000','999999'].includes(card)&&/^\d{13,19}$/.test(number)&&
+      row.first===job.card.first&&(!row.printedLast||row.printedLast===job.card.last),'직원의 카드 정보와 회사 사용구분이 일치하지 않습니다.')
+    need(businessValid(row.business),'사업자번호를 확인해 주세요.')
+    need(Number.isSafeInteger(row.total)&&row.total>0&&row.total<=1000000000,'결제금액을 확인해 주세요.')
+    // Mirror the standard corporate total split, even for zero VAT on the printed slip.
+    const net=Math.round(row.total*10/11),vat=row.total-net
+    const r={...detail.defaults,check:'Y',chk_check:'Y',budget_use_date:row.date,acct_attr_id:account.value,biz_no:row.business,
+      firm_name:row.merchant,budget_req_amt:String(net),additional_tax:String(vat),budget_req_sum_amt:String(row.total),tax_yn:'N',
       tmp_budget_use_method_code:choice.value,card_no:number,budget_use_method_code:code,card_id:card,asset_yn:'N'}
     delete r[' ']
-    if(job.savePreviousMonthTest){
-      r.budget_use_date=row.testDate
-      r.bigo='[등록 테스트] 원본 결제일 '+row.date
-    }
-    if(exempt)r.chk_tax_yn='Y'
     fields.push(...Object.entries(r))
-    expected.push({employee:r.temp_emp_no,date:r.budget_use_date,...(job.savePreviousMonthTest && {note:r.bigo}),account:account.value,business:r.biz_no,merchant:row.merchant,net,vat,total:row.total,tax:r.tax_yn,method:code,card,last:number.slice(-4)})
+    expected.push({employee:r.temp_emp_no,date:r.budget_use_date,account:account.value,business:r.biz_no,merchant:row.merchant,net,vat,total:row.total,tax:r.tax_yn,method:code,card,last:number.slice(-4)})
   }
   return {fields:[...detail.base,...detail.existing,...fields],expected}
 }

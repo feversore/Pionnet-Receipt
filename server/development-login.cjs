@@ -37,6 +37,6 @@ function createDevelopmentLogin({directLogin = createHttpLoginTest()} = {}) {
       throw error
     } finally { run.busy=false }
   }
-  return {perform,close,waiting:device=>pending.has(device)}
+  return {perform,close,verify:directLogin.verify,waiting:device=>pending.has(device)}
 }
 module.exports={createDevelopmentLogin}

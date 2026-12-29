@@ -508,7 +508,20 @@ function createHttpLogin({request, decodeHttpBody, userAgent=project.name+'/'+pr
       : "HTTP 메인 화면의 로그인 상태를 확인했습니다."
   }
 
-  return async function directLogin(path, body, state, onVerifiedSession) {
+  // Reuse the authenticated main/menu checks without opening or submitting a login form.
+  directLogin.verify = async run => {
+    if (!run.session || !(run.expiresAt > Date.now())) return false
+    try {
+      const result = await checkMain(run)
+      return result.observed === "authenticated" && !!run.session && run.expiresAt > Date.now()
+    } catch (error) {
+      if ([401,403].includes(error.httpStatus)) return false
+      throw error
+    }
+  }
+  return directLogin
+
+  async function directLogin(path, body, state, onVerifiedSession) {
     const run = state.http ||= {}
     let stage = path === "start" ? "main_check" : "submit"
     let submission
@@ -596,7 +609,7 @@ function createHttpLogin({request, decodeHttpBody, userAgent=project.name+'/'+pr
         throw new LoginError("MAIN_UNVERIFIED", "계정 제출 후 메인 화면에서 로그인 상태를 확인하지 못했습니다.", main.status)
       }
       if (submission.outcome==="main_redirect" && run.session && run.expiresAt>Date.now())
-        onVerifiedSession?.({session:run.session,expiresAt:Math.min(run.expiresAt,Date.now()+600000),charset:run.charset})
+        onVerifiedSession?.({session:run.session,expiresAt:Math.min(run.expiresAt,Number.MAX_SAFE_INTEGER),charset:run.charset})
       return finish("authenticated", successMessage(main))
     } catch (error) {
       const failure = error instanceof LoginError ? error : new LoginError("RESPONSE_ERROR", "회사 HTTP 로그인 응답을 처리하지 못했습니다.")

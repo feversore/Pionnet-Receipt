@@ -3,8 +3,9 @@
 
 .onboarding .account { padding: 6px 4px 24px; gap: 22px; }
 .onboarding .account > .primary { margin-top: 4px; }
-.busy-layer { position: fixed; inset: 0; z-index: 11000; display: grid; place-items: center; background: rgb(0 0 0 / .38); }
-.busy-spinner { display: block; width: 44px; height: 44px; border-radius: 50%; border: 4px solid rgb(255 255 255 / .45); border-top-color: #fff; animation: busy-turn .9s linear infinite; }
+.busy-caption { color:white; font-size:1rem; font-weight:600; text-shadow:0 1px 3px #0009; }
+.busy-layer { align-content:center; gap:14px; position: fixed; inset: 0; z-index: 11000; display: grid; place-items: center; background: rgb(0 0 0 / .38); }
+.busy-spinner { display: block; width: 44px; height: 44px; border-radius: 50%; border: 4px solid rgb(255 255 255 / .45); border-top-color: #fff; animation: busy-turn .75s linear infinite; }
 @keyframes busy-turn { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 @media (forced-colors: active) {
   .busy-spinner { border-color: transparent; border-top-color: CanvasText; }
@@ -20,7 +21,7 @@
   inset: 18% 0;
   border-radius: 5px;
   background: linear-gradient(100deg, #e8e8e8 30%, #f4f4f4 50%, #e8e8e8 70%) 100% 0 / 240% 100%;
-  animation: receipt-shimmer 1.4s ease-in-out infinite;
+  animation: receipt-shimmer 1.2s ease-in-out infinite;
 }
 .saving-receipts .category-icon svg, .saving-receipts .receipt-meta time { visibility: hidden; }
 .saving-receipts .receipts .category-icon::after { inset: 0; border-radius: 50%; }
@@ -28,7 +29,7 @@
 @keyframes receipt-shimmer { to { background-position: -70% 0; } }
 @keyframes receipt-pulse { from { opacity: .55; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
-  .busy-spinner { animation: busy-turn 1.6s steps(8) infinite; }
+  .busy-spinner { animation: busy-turn 1.4s steps(8) infinite; }
   .saving-receipts .receipts :is(.category-icon, .receipt-meta, .receipt-detail > strong, .business, .amount)::after {
     animation: receipt-pulse 1.2s ease-in-out infinite alternate;
   }

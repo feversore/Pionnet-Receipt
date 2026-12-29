@@ -36,6 +36,7 @@ export default function Connection() {
   const active=useRef(null)
 
   async function discard(current){
+    if(current?.storage?.server)return
     const storage=current?.storage || new Local()
     try{await storage.discard(current?.user)}
     finally{storage.channel?.close();storage.database?.close()}
@@ -67,15 +68,16 @@ export default function Connection() {
       forget()
       const session=await call('/session')
       if(id!==version.current)return
-      const storage=new Local(undefined,{keepUnreadable:true})
-      await storage.begin(session.user)
+      const storage=session.receiptBook?{server:true}:new Local(undefined,{keepUnreadable:true})
+      if(session.receiptBook)await discard(null).catch(()=>{})
+      else await storage.begin(session.user)
       if(id!==version.current){storage.channel?.close();return}
       active.current={storage,user:session.user}
       setState({phase:'ready',session,storage,restoring:initial,showSuccess:!initial && status.loginSucceeded===true})
       return
     }
     if(initial && ['idle','signed-out','stale','failed'].includes(status.phase)){
-      await discard(null)
+      await discard(null).catch(()=>{})
       if(id!==version.current)return
     }
     if(['credentials','main_reached','authenticated'].includes(status.phase)){setState(status);return}
@@ -185,7 +187,7 @@ export default function Connection() {
           direct && ['main_reached','authenticated'].includes(state.phase) ? <><h1 className="home-title">{state.phase==='main_reached'?'로그인 후 메인 화면 도달 확인':'인트라넷 로그인 확인'}</h1>
             <div className="account"><p role="status">{state.message}</p><button className="secondary" onClick={()=>logout().catch(e=>fail(e.message,e.code))}>다시 로그인</button></div></> :
           <><h1 className="home-title">인트라넷 로그인</h1><form className="account" onSubmit={signIn}>
-            {state.renewing && <p>로그인 세션이 만료되어 사진과 등록 예정 목록을 비웠습니다. <button className="text-button" type="button" onClick={returnToLogin}>다른 계정 사용</button></p>}
+            {state.renewing && <p>세션이 만료되었습니다. 다시 로그인해 주세요. <button className="text-button" type="button" onClick={returnToLogin}>다른 계정 사용</button></p>}
             <label>회사 아이디<input name="account" autoComplete="username" autoCapitalize="none" spellCheck={false} disabled={!window.isSecureContext} required/></label>
             <label>비밀번호<input name="password" type="password" autoComplete="current-password" disabled={!window.isSecureContext} required/></label>
             <button className="primary" disabled={busy||state.phase==='loading'||!window.isSecureContext}>확인</button>

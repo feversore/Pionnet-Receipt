@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useRef } from 'react'
 
 export function BusyOverlay({label}) {
-  return <div className="busy-layer" role="status" aria-label={label}><span className="busy-spinner" aria-hidden="true"/></div>
+  return <div className="busy-layer" role="status" aria-label={label}><span className="busy-spinner" aria-hidden="true"/>{label&&<span className="busy-caption">{label}</span>}</div>
 }
 
 export function FlowDialog({label,menu=false,anchor,onClose,children}) {

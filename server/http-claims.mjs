@@ -1,7 +1,7 @@
 import {finishClaim} from './claim-completion.mjs'
-import {selectBudget,readBudgetDetail,prepareRows,budgetSelection,readMethod} from './budget-form.mjs'
+import {selectBudget,readBudgetDetail,prepareRows,readMethod} from './budget-form.mjs'
 import {one,put,unlockMonth} from './gateway.mjs'
-import {period,learningTestDate,isCardLabel,koreaDay,duplicate} from '../src/domain/rules.mjs'
+import {period,isCardLabel,duplicate} from '../src/domain/rules.mjs'
 
 const snapshot=d=>d.summary.map(({id,ledgerDigest})=>[id,ledgerDigest])
 const labels={employee:'청구인',date:'사용일',account:'계정항목',business:'사업자번호',merchant:'상호',net:'공급가액',vat:'부가세',
@@ -74,28 +74,19 @@ export async function advanceHttpClaim({db,s,job,request,entry,checkAccess,recov
     if(j.mayHaveSaved)return await completeVerified()
     const detail=await fetchDetail()
     if(j.rows.some(r=>!r.merchant?.trim() || isCardLabel(r.merchant)))throw Error('가맹점 상호를 확인할 수 없습니다. 사진을 다시 판독해 주세요.')
-    if(budget.expectedEmployee && detail.defaults.temp_emp_no!==budget.expectedEmployee)
-      throw Error('조회한 예산이 테스트에 지정된 직원의 인트라넷 세션과 일치하지 않습니다.')
     const {fields,expected}=prepareRows(detail,j)
     const leader=detail.base.find(([name])=>name==='leader_yn')?.[1]
     if(leader==null)throw Error('예산 권한 구분을 확인하지 못했습니다.')
-    if(j.personalTest && !j.savePreviousMonthTest){
-      if(!j.rows.every(row=>row.category==='learning' && row.date.slice(0,7)!==j.month))throw Error('월 불일치 테스트 조건을 확인해 주세요.')
-      return await finishClaim(db,s.owner,j,{passed:true,month:j.month,readOnly:true,count:detail.summary.length})
-    }
-    if(j.savePreviousMonthTest){
-      if(!detail.canSave || !j.personalTest || !j.rows.every(r=>r.category==='learning' && r.date<=koreaDay() && r.testDate===learningTestDate &&
-          period(r.testDate)==='eligible' && r.testDate.slice(0,7)===j.month))
-        throw Error('회사 예산의 저장 버튼, 테스트 사용일, 청구 가능 기간을 확인해 주세요.')
-    }else if(j.rows.some(r=>period(r.date)!=='eligible' || r.date.slice(0,7)!==j.month || r.first!==j.card.first))throw Error('등록 기간 또는 카드가 변경되었습니다.')
+    if(!detail.canSave)throw Error('해당 예산에 저장할 수 없습니다.')
+    if(j.rows.some(r=>period(r.date)!=='eligible' || r.date.slice(0,7)!==j.month || r.first!==j.card.first))throw Error('등록 기간 또는 카드가 변경되었습니다.')
     function sameLedgerDetails(old,row){
       return old.employee===row.employee && old.date===row.date && old.business===row.business &&
-        (j.savePreviousMonthTest?old.method===row.method:old.card===row.card) && old.total===row.total
+        old.card===row.card && old.total===row.total
     }
     if(expected.some(r=>detail.summary.some(old=>sameLedgerDetails(old,r))))
       throw Error('현재 인트라넷에 같은 직원·카드·사용일·사업자번호·금액의 청구가 있습니다. 기존 행을 확인해 주세요.')
     if(expected.some((r,i)=>expected.slice(0,i).some((old,k)=>sameLedgerDetails(old,r) &&
-      (j.savePreviousMonthTest || duplicate(j.rows[i],j.rows[k])))))
+      duplicate(j.rows[i],j.rows[k]))))
       throw Error('등록 예정 목록에 중복 청구 후보가 있습니다.')
     await checkAccess()
     // Commit the operation before the one mutating HTTP request. Recovery can only read.
@@ -112,10 +103,6 @@ export async function advanceHttpClaim({db,s,job,request,entry,checkAccess,recov
   }catch(e){
     if(e.code==='BUSY')return one(db,s.owner,'job','current')
     const stale=e.code==='SESSION_STALE'
-    if(j.savePreviousMonthTest && j.mayHaveSaved && !stale && (j.verificationRetries||0)<2){
-      const verificationRetries=(j.verificationRetries||0)+1
-      return change({stage:'recheck',verificationRetries,nextVerificationAt:Date.now()+verificationRetries*1800})
-    }
     const failure=await change({verificationIssue:e.verificationIssue||null,status:j.mayHaveSaved?'uncertain':stale?'reauth':'failed',error:{message:j.mayHaveSaved?'저장 결과 재조회가 필요합니다. '+e.message:e.message}})
     if(!j.mayHaveSaved)await unlockMonth(db,j)
     if(stale)throw e
@@ -123,15 +110,9 @@ export async function advanceHttpClaim({db,s,job,request,entry,checkAccess,recov
   }
 }
 
-export function budgetEntry(env,admin){
+export function budgetEntry(env){
   return async(job,request)=>{
     const configured=env.RECEIPT_BUDGET_ENTRY_METHOD
-    if(!configured){
-      const pilotBudget=job.savePreviousMonthTest?env.RECEIPT_TEST_SAVE_BUDGET:env.RECEIPT_READONLY_TEST_BUDGET
-      if(job.personalTest && admin && /^\d+$/.test(env.RECEIPT_READONLY_TEST_EMPLOYEE||'') &&
-          pilotBudget?.startsWith(job.month.replace('-','')+'/'))
-        return {...budgetSelection(pilotBudget,job.month),expectedEmployee:env.RECEIPT_READONLY_TEST_EMPLOYEE}
-    }
     // 비용관리 → 비용청구 opens the employee's budget selector directly.
     const route=configured || 'selectBudgetCode'
     const get=!configured || env.RECEIPT_BUDGET_ENTRY_VERB==='GET' ||

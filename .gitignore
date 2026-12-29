@@ -15,6 +15,7 @@ Thumbs.db
 
 # Local employee data, service credentials and backup copies
 /.local-employees.sqlite*
+/.receipt-storage/
 /Pionnet-Config/
 team-members*.json*
 !/config/team-members.example.json
@@ -32,6 +33,7 @@ pionnet-receipt*-????????????.json
 
 # Temporary browser profiles and login diagnostics
 /work/.loading-chrome-*/
+/work/.receipt-test-*/
 receipt-login-items-*/
 events.sse
 *.har

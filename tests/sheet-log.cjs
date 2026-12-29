@@ -53,9 +53,12 @@ async function run(){
   assert.equal((await pending()).length,1)
   assert.deepEqual(rows[0],headers)
   assert.equal(rows.length,3)
+  assert.deepEqual(headers,['등록일시','이름','계정항목','결제일','가맹점명','결제금액','카드 뒤 4자리','기록 ID'])
   assert.deepEqual(rows[1],['2026-12-25 00:10:00','직원','중식대','2026-11-18','=literal',2200,'0007','operation-a:0'])
   assert.equal(rows[2][2],'일반회의비')
-  assert.ok(writes[0].some(r=>r.updateDimensionProperties?.properties.hiddenByUser))
+  assert.equal(rows[2][5],3300)
+  assert.equal(writes[0].at(-1).appendCells.rows[0].values[5].userEnteredFormat.numberFormat.pattern,'#,##0')
+  assert.equal(writes[0].find(r=>r.updateDimensionProperties?.properties.hiddenByUser).updateDimensionProperties.range.startIndex,7)
   assert.doesNotMatch(JSON.stringify(writes),/private-employee|private-approval|formulaValue/)
   // Re-open the queue as on a server restart after a lost Google response.
   await outbox().flush()
@@ -66,14 +69,42 @@ async function run(){
   await again.flush()
   assert.equal(rows.length,5)
   assert.equal(rows[3][7],'operation-b:0')
+  // Manually deleted sheet entries are written again only by a newly verified claim.
+  rows.splice(1)
+  await again.flush()
+  assert.equal(rows.length,1)
+  await again.enqueue({...job,id:'operation-c'},'직원',categories)
+  await again.flush()
+  assert.deepEqual(rows.slice(1).map(r=>r[7]),['operation-c:0','operation-c:1'])
   const entry={month:'2026-11',rows:[rows[1]]}
   await assert.rejects(appendVerified({...api,values:async()=>[['다른 양식']]},config,entry),/LAYOUT/)
   await assert.rejects(appendVerified({...api,values:async(_,range)=>range==='A1:H1'?[]:[['기존 내역']]},config,entry),/LAYOUT/)
-  assert.equal(writes.length,2)
+  assert.equal(writes.length,3)
+  const legacy=headers.filter((_,i)=>i!==5)
+  let legacyWrite
+  const legacyApi={...api,
+    async values(_,range){
+      if(range==='A1:H1')return [legacy]
+      assert.equal(range,'G2:G')
+      return [['operation-c:1']]
+    },
+    async update(req){legacyWrite=req}}
+  await appendVerified(legacyApi,config,{...entry,rows:rows.slice(1)})
+  assert.deepEqual(legacyWrite[0].insertDimension.range,{sheetId:0,dimension:'COLUMNS',startIndex:5,endIndex:6})
+  assert.equal(legacyWrite[1].updateCells.start.columnIndex,5)
+  assert.equal(legacyWrite[1].updateCells.rows[0].values[0].userEnteredValue.stringValue,'결제금액')
+  const appended=req=>req.at(-1).appendCells.rows.map(r=>r.values.map(c=>c.userEnteredValue.stringValue??c.userEnteredValue.numberValue))
+  assert.deepEqual(appended(legacyWrite),[rows[1]])
+  let oldQueueWrite
+  await appendVerified({...api,values:async(_,range)=>range==='A1:H1'?[headers]:[],update:async req=>{oldQueueWrite=req}},
+    config,{...entry,rows:[rows[1].filter((_,i)=>i!==5)]})
+  assert.equal(oldQueueWrite.length,1)
+  assert.deepEqual(appended(oldQueueWrite),[[...rows[1].slice(0,5),'',...rows[1].slice(6)]])
   let created
   await appendVerified({...api,update:async r=>{created=r}},config,{...entry,month:'2027-11'})
   assert.equal(created[0].addSheet.properties.title,'2027-11')
   assert.equal(created.at(-1).appendCells.sheetId,created[0].addSheet.properties.sheetId)
+  assert.deepEqual(appended(created),[rows[1]])
   console.log('통과 · 월별 시트, 성공 건 분리, 암호화 대기열, 응답 단절·재시작·중복 방지, 기존 양식 보호')
 }
 run().catch(error=>{console.error(error);process.exitCode=1})

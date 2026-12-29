@@ -1,7 +1,8 @@
 import {intranetOrigin,newAgent,loginTask,agentCall,respond,inspectAgent,sendTask,safeAction} from './agent.mjs';
-import {normalize, readable, classify, categories, period, learningTestDate, isCardLabel, reconcile, rowMatches, koreaDay, sum} from '../src/domain/rules.mjs';
+import {normalize, readable, classify, categories, period, isCardLabel, reconcile, rowMatches, koreaDay, sum} from '../src/domain/rules.mjs';
 import {recognizeOpenAI} from './recognition.mjs';
 import {advanceClaim} from './claims.mjs';
+import {handleBook} from './receipt-book.mjs'
 import {advanceHttpClaim,budgetEntry} from './http-claims.mjs';
 import {resetConfirmedTest} from './test-history.mjs';
 import {openSession,sealSession,budgetClient,localRecovery} from './company-session.mjs';
@@ -116,8 +117,14 @@ async function webRoute(req,env){
         return ok({phase:'failed',code:s.failureCode,message:s.message});
       }
       if(env.httpClaims && !verified)throw problem('회사 로그인 세션을 유지하지 못했습니다. 다시 로그인해 주세요.','SESSION_STALE',401);
+      if(verified){
+        if(env.vault && env.localLogin?.verify)verified={...verified,followExpiry:true}
+        else verified={...verified,expiresAt:Math.min(verified.expiresAt,Date.now()+600000)}
+      }
       await discardDraft(db,s,device);
-      await update({phase:'ready',employee,owner,draftId:crypto.randomUUID(),checked:Date.now(),failureCode:null,...(verified && {companySession:await sealSession(secret,employee,verified)})});
+      const checked=Date.now()
+      await update({phase:'ready',employee,owner,draftId:crypto.randomUUID(),checked,failureCode:null,
+        ...(verified && {companyChecked:checked,companySession:await sealSession(secret,employee,verified)})});
       return ok({phase:'ready',loginSucceeded:true});
     }
     if(result.phase==='authenticated')result={...result,message:'회사 화면에서 로그인 상태를 확인했습니다. 웹앱에 연결할 직원 계정은 확인하지 못했습니다.'};
@@ -228,9 +235,69 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
   if(path==='/session'){
     const [resetOwner,resetId]=(env.RECEIPT_CONFIRMED_TEST_RESET||'').split('/');
     const clearedTests=owner===resetOwner?await allRecords(db,owner,'test-reset'):[];
-    return ok({user,jobs:job&&!job.historyReset&&job.device===device?[publicJob(job)]:[],
+    return ok({user,receiptBook:!!env.vault,jobs:job&&!job.historyReset&&job.device===device?[publicJob(job)]:[],
       ...(clearedTests.length && {clearedTests,clearedTest:clearedTests.find(t=>t.id===resetId)})});
   }
+  if(env.vault && path.startsWith('/receipts/')){
+    const action=path.slice('/receipts/'.length)
+    if(req.headers.get('x-web-draft')!==s.draftId||req.headers.get('x-web-owner')!==owner)
+      throw problem('로그인을 다시 확인해 주세요.','SESSION_STALE',401)
+    if(!['list','image','activity'].includes(action)&&(unfinished||await recovery?.read()))
+      throw problem('이전 등록 작업의 저장 결과를 먼저 확인해 주세요.')
+    const authorize=async()=>{
+      const current=await one(db,device,'session',pin)
+      if(!current||current.phase!=='ready'||current.owner!==owner||current.draftId!==s.draftId||
+        !current.companySession||Date.now()-current.checked>600000)
+        throw problem('로그인을 다시 확인해 주세요.','SESSION_STALE',401)
+      return current
+    }
+    // Called under the receipt book lock so a rotated cookie cannot race a claim.
+    const refreshCompany=async current=>{
+      const state=await openSession(secret,s.employee,current.companySession)
+      if(!env.localLogin?.verify)return
+      const companyChecked=current.companyChecked??current.checked
+      if(Date.now()-companyChecked<120000){
+        // Recent verified session. Count the action for idle expiry, without moving the next check.
+        if(Date.now()>current.checked)await put(db,device,'session',pin,{...current,checked:Date.now(),companyChecked})
+        return
+      }
+      let authenticated
+      try{authenticated=await env.localLogin.verify(state)}
+      catch{throw problem('회사 연결을 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.','SESSION_NETWORK',503)}
+      if(!authenticated)throw problem('인트라넷에 다시 로그인해 주세요.','SESSION_STALE',401)
+      const latest=await authorize()
+      const now=Date.now()
+      await put(db,device,'session',pin,{...latest,checked:now,companyChecked:now,companySession:await sealSession(secret,s.employee,state)})
+    }
+    try{
+      if(!member?.card)throw problem('관리자에게 법인카드 배정을 요청해 주세요.')
+      const bookOwner=await hash('receipt-book:'+member.employeeId+':'+owner)
+      return await handleBook({req,action,owner:bookOwner,employeeId:member.employeeId,card,name:member.name,session:s.draftId,authorize,
+        vault:env.vault,sheetLog:env.sheetLog,payload,ok,hash,refreshCompany,
+        recognize:async image=>{
+          if(!key)throw problem('영수증 판독 설정을 확인해 주세요.')
+          await pilotSlot(db,'ocr-images',100)
+          return recognizeOpenAI(image,key,env.OPENAI_OCR_MODEL,env.ocrFetch)
+        },
+        connect:async month=>{
+          const current=await authorize()
+          const state=await openSession(secret,s.employee,current.companySession)
+          const request=budgetClient(state,async value=>{
+            const latest=await authorize()
+            await put(db,device,'session',pin,{...latest,companySession:await sealSession(secret,s.employee,value)})
+          },env.companyFetch)
+          return {request,budget:await budgetEntry(env)({month},request)}
+        }})
+    }catch(e){
+      if(e.code==='SESSION_STALE'){
+        const current=await one(db,device,'session',pin)
+        if(current?.draftId===s.draftId)await put(db,device,'session',pin,{...current,phase:'stale',companySession:null})
+      }
+      if(e.errno!=null||e.code==='ERR_OSSL_BAD_DECRYPT')throw problem('영수증 저장소를 확인해 주세요.','STORAGE',503)
+      throw e
+    }
+  }
+  if(env.vault&&['/jobs','/plans','/recognitions'].includes(path))throw problem('페이지를 새로고침해 주세요.')
   if(path==='/history'){
     const records=await allRecords(db,owner,'registered');
     const rows=records.filter(r=>!r.hiddenFromHistory).map(({hash,category,date,testDate,merchant,business,total})=>({id:hash,category,date,...(testDate && {testDate}),merchant,business,total}));
@@ -284,9 +351,7 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
   if(path==='/plans'){
     const body=await payload();
     if(!uuid(body.batchId)||body.epoch!==user.epoch||!Array.isArray(body.rows)||!body.rows.length||body.rows.length>300)throw problem('사진 목록을 다시 확인해 주세요.');
-    if(!card && body.rows.some(r=>r?.category!=='learning'))throw problem('배정된 법인카드가 없습니다.','NO_CORPORATE_CARD');
-    if(body.rows.some(r=>r?.category==='learning') && !body.rows.every(r=>r?.category==='learning'))
-      throw problem('자기계발비 테스트와 법인카드 청구는 각각 업로드해 주세요.');
+    if(!card)throw problem('배정된 법인카드가 없습니다.','NO_CORPORATE_CARD');
     const results=[],seen=new Set(),cache=new Map();
     for(const input of body.rows){
       if(typeof input.id!=='string'||!/^[a-f0-9-]{36,42}$/.test(input.id)||seen.has(input.id)||!Object.hasOwn(categories,input.category)||!/^([a-f0-9]{64})$/.test(input.source)||!Number.isInteger(input.index))throw problem('판독 결과가 변경되었습니다. 다시 업로드해 주세요.');
@@ -297,11 +362,6 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
       const row = Array.isArray(rows) && !rows.length && input.index===0 ? {manualReview:true} : rows?.[input.index];
       if(!row)throw problem('직원의 판독 원본을 찾을 수 없습니다.');
       const receipt={...normalize(row),id:input.id,category:input.category,hash:input.source+'-'+input.index,owner,last:card?.last ?? ''};
-      if(receipt.category==='learning'){
-        receipt.merchant=typeof row.merchant==='string' && row.merchant.length<=200 ? row.merchant : '';
-        receipt.testDate=learningTestDate;
-        receipt.last='';
-      }
       const check=classify(receipt,user.card,results);
       results.push({...receipt,...check});
     }
@@ -318,7 +378,7 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
   }
   if(path==='/jobs'){
     requireClaimSession();
-    const {planId,budgetMonth,savePreviousMonthTest=false}=await payload();
+    const {planId}=await payload();
     if(job?.id===planId&&job.device===device)return ok(publicJob(job));
     if(unfinished)throw problem('이전 등록 작업의 결과를 먼저 확인해 주세요.');
     const p=await one(db,owner,'plan',String(planId));
@@ -326,21 +386,11 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
     const rows=p.results.filter(r=>r.status==='eligible');
     if(!rows.length)throw problem('등록 대상이 없습니다.');
     if(rows.some(r=>!r.merchant?.trim() || isCardLabel(r.merchant)))throw problem('가맹점 상호를 확인할 수 없습니다. 사진을 다시 판독해 주세요.');
-    const personalTest=rows.every(r=>r.category==='learning');
-    if(savePreviousMonthTest!==false && (savePreviousMonthTest!==true || !env.httpClaims || !permission.admin || !personalTest))
-      throw problem('자기계발비 테스트 등록 권한과 항목을 확인해 주세요.');
-    const month=personalTest?budgetMonth:rows[0].date.slice(0,7);
-    if(personalTest){
-      if(savePreviousMonthTest && rows.some(r=>r.testDate!==learningTestDate ||
-        r.testDate.slice(0,7)!==month || period(r.testDate)!=='eligible'))
-        throw problem('영수증을 다시 업로드하고 2026년 11월 예산을 선택해 주세요.');
-      if(typeof month!=='string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || (!savePreviousMonthTest && rows.some(r=>r.date.slice(0,7)===month)))
-        throw problem('월 불일치 테스트에는 모든 영수증의 실제 결제월과 다른 예산 기준월을 선택해 주세요.');
-    }else if(!card||rows.some(r=>r.category==='learning'||period(r.date)!=='eligible')||new Set(rows.map(r=>r.date.slice(0,7))).size!==1)
-      throw problem('중복 또는 등록 기간이 지난 영수증이 있습니다. 목록을 다시 확인해 주세요.');
-    const next=await put(db,owner,'job','current',{id:p.id,device,draftId:s.draftId,batchId:p.batchId,epoch:p.epoch,month,personalTest,
-      ...(env.sheetLog && !personalTest && {logName:member.name}),
-      ...(savePreviousMonthTest && {savePreviousMonthTest:true}),card:p.card,rows,status:'running',stage:'begin',...(env.httpClaims?{transport:'http'}:{previous:s.previous})},job?.rev);
+    const month=rows[0].date.slice(0,7);
+    if(!card||rows.some(r=>period(r.date)!=='eligible'||r.first!==card.first||r.printedLast&&r.printedLast!==card.last)||new Set(rows.map(r=>r.date.slice(0,7))).size!==1)
+      throw problem('카드 또는 등록 기간을 확인해 주세요.')
+    const next=await put(db,owner,'job','current',{id:p.id,device,draftId:s.draftId,batchId:p.batchId,epoch:p.epoch,month,
+      ...(env.sheetLog && {logName:member.name}),card:p.card,rows,status:'running',stage:'begin',...(env.httpClaims?{transport:'http'}:{previous:s.previous})},job?.rev);
     return ok(publicJob(next));
   }
   const match=path.match(/^\/jobs\/([0-9a-f-]{36})(?:\/(notice|retry|cancel-unsent))?$/);

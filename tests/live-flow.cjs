@@ -98,16 +98,14 @@ async function run(){
   }
   let cookies='',state='idle',task='',turn=0,saves=0,reads=0,ocrCalls=0,browserStarts=0;
   const loginReport={origin:company,employee:'A01',claimant:'테스트직원',screen:'비용청구'};
-  const receipt={merchant:'테스트 식당',business:'1234567890',date:'2026-11-25',total:11000,first:'0456',net:null,vat:null,approval:'00000001',approvedAt:'12:05',paidAt:'12:05',manualReview:false,cancelled:false};
+  const receipt={merchant:'테스트 식당',business:'1234567890',date:'2026-11-25',total:11000,first:'0456',net:null,vat:null,exemptAmount:null,approval:'00000001',approvedAt:'12:05',paidAt:'12:05',manualReview:false,cancelled:false};
   const actual={key:'42',claimant:'테스트직원',category:'lunch',date:receipt.date,business:receipt.business,merchant:receipt.merchant,total:11000,net:10000,vat:1000,usage:'법인(0007)',last:'0007'};
-  const personal={...receipt,date:'2026-10-06',merchant:'책 & 배움',business:null,first:null,total:15000};
-  let personalRun=false,personalClicks=0,alertText='2번째 행의 사용날짜는 기준월[2026-11]에 해당하지 않는 날짜입니다',changed=false,badDraft=false;
   const pending=(type)=>({type:'computer_use_approval_request',request_id:type,request:type==='access'?{type:'browser_origin_access',origin:company}:{type:'browser_authentication',credential_origin:company,options:[],fields:[{id:'login_id',label:'회사 아이디',type:'text'},{id:'pw',label:'비밀번호',type:'password',required:true}]}});
   globalThis.fetch=async(url,opt)=>{
     const path=new URL(url).pathname,body=opt.body&&JSON.parse(opt.body);
     if(path === '/v1/responses'){
       assert.equal(body.store,false);assert.equal(body.text.format.strict,true);assert.equal(body.input[0].content[1].type,'input_image');
-      ocrCalls++;return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({receipts:[{...(personalRun?personal:receipt),prefixPosition:'visible_start',cardSource:'payment'}]})}]}]});
+      ocrCalls++;return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({receipts:[{...receipt,prefixPosition:'visible_start',cardSource:'payment'}]})}]}]});
     }
     if(path==='/v1/agents/sessions'){assert.deepEqual(body.environment.network.allowed_domains,['world.pionnet.co.kr']);browserStarts++;turn=1;state='access';return Response.json({id:'S'});}
     if(path.endsWith('/events')){
@@ -115,7 +113,6 @@ async function run(){
       else{
         task=event.input[0].content[0].text;turn++;
         if(task.includes('single authorized Save')){saves++;throw Error('lost reply');}
-        if(task.includes('Click 저장 exactly once'))personalClicks++;
         if(task.includes('Read only. Open a fresh'))reads++;
       }
       return Response.json({});
@@ -125,13 +122,6 @@ async function run(){
     if(path.endsWith('/items')){
       const r=task?{origin:company,employee:'A01',budget:'202611/팀별월정기예산/전략기획팀',nonce:task.match(/nonce ([0-9a-f-]{36})/)[1]}:loginReport;
       if(task.includes('No Save.'))r.drafts=[actual];
-      else if(task.includes('This is a month validation test')){
-        assert.ok(task.includes('"date":"2026-10-06"') && task.includes('"merchant":"책 & 배움"'));
-        if(task.includes('Do not save.'))r.drafts=[{date:personal.date,merchant:personal.merchant,total:personal.total,claimant:loginReport.claimant,
-          category:'자기계발비',usage:'개인카드',business:'',cardNumberEmpty:true,taxExempt:!badDraft}];
-        else Object.assign(r,{clicked:true,alertText});
-      }
-      else if(changed)r.snapshot={rows:[actual,{...actual,key:'43'}],count:2,total:22000};
       else if(task)r.snapshot={rows:saves?[actual]:[],count:saves,total:saves*11000};
       return Response.json({data:[{type:'computer_use_call',status:'completed',turn_id:'T'+turn},{role:'assistant',type:'message',status:'completed',phase:'final_answer',content:[{type:'output_text',text:JSON.stringify(r)}]}]});
     }
@@ -215,8 +205,9 @@ async function run(){
   const first=await post(recognition,photo);
   assert.equal(first.receipts.length,1);
   assert.equal((await post(recognition,photo)).cached,true);assert.equal(ocrCalls,1);
-  const rows=[{...first.receipts[0],id:crypto.randomUUID(),category:'lunch',total:999}];
+  const rows=[{...first.receipts[0],id:crypto.randomUUID(),category:'lunch',total:999,exemptAmount:11000}];
   const plan=await post('plans',{batchId,epoch:0,rows});
+  assert.equal(plan.results[0].exemptAmount,null)
   assert.equal(plan.results[0].total,11000);assert.equal(plan.results[0].status,'eligible');assert.equal(saves,0);
   assert.equal((await post('jobs',{planId:plan.id})).status,'running');
   const job='jobs/'+plan.id;
@@ -242,46 +233,20 @@ async function run(){
   assert.ok(!stored.some(r=>r.kind==='registered' && r.owner!=='other-owner'))
   assert.ok(!stored.some(r=>r.kind==='plan' && r.id===plan.id || r.kind.startsWith('ocr-') && r.id===first.source))
   const newBatch=crypto.randomUUID();
+  receipt.exemptAmount=receipt.total
   const reupload=await post('recognitions?batch='+newBatch,photo);
   assert.equal(reupload.cached,false);
   const revised=await post('plans',{batchId:newBatch,epoch,rows:[{...rows[0],source:reupload.source,category:'meet'}]});
   assert.equal(revised.results[0].status,'eligible');assert.equal(saves,1);
+  assert.equal(revised.results[0].exemptAmount,receipt.total)
+  assert.notEqual(revised.id,plan.id)
   assert.ok(!JSON.stringify(stored).includes('synthetic-fixture'))
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM claim_lock').first()).n,0)
-  personalRun=true;
-  const ocr=await post('recognitions',Uint8Array.from([...photo,99]));
-  const input={id:crypto.randomUUID(),source:ocr.source,index:0,category:'learning',date:'2026-11-06',merchant:'변경',total:1};
-  const planFor=(items)=>post('plans',{batchId:crypto.randomUUID(),epoch,rows:items});
-  assert.equal((await planFor([input,{...input,id:crypto.randomUUID(),category:'lunch'}])).status,409);
-  assert.equal((await planFor([{...input,category:'lunch'}])).results[0].status,'unreadable');
-  async function startTest(){
-    const p=await planFor([input]);
-    assert.equal(p.results[0].status,'eligible');
-    assert.equal(p.results[0].date,personal.date);assert.equal(p.results[0].merchant,personal.merchant);assert.equal(p.results[0].total,15000);
-    assert.equal(p.results[0].testDate,'2026-11-01');
-    assert.equal((await post('jobs',{planId:p.id,budgetMonth:'2026-09',savePreviousMonthTest:true})).status,409);
-    assert.equal((await post('jobs',{planId:p.id,budgetMonth:'2026-10'})).status,409);
-    assert.equal((await post('jobs',{planId:p.id,budgetMonth:'2026-11'})).status,'running');
-    const path='jobs/'+p.id;
-    await post(path);await post(path);
-    return path;
-  }
-  badDraft=true;
-  let personalJob=await startTest();
-  assert.equal((await post(personalJob)).status,'failed');assert.equal(personalClicks,0);
-  await post(personalJob+'/cancel-unsent');
-  badDraft=false;personalJob=await startTest();
-  await post(personalJob);await post(personalJob);
-  changed=true;assert.equal((await post(personalJob)).status,'uncertain');
-  changed=false;await post(personalJob+'/retry');await post(personalJob);
-  assert.deepEqual((await post(personalJob)).testResult,{passed:true,month:'2026-11',alert:alertText});
-  assert.equal(personalClicks,1);
-  alertText='2번째 행의 사용날짜는 기준월[2026-10]에 해당하지 않는 날짜입니다';
-  personalJob=await startTest();await post(personalJob);await post(personalJob);
-  assert.equal((await post(personalJob)).testResult.passed,false);
-  assert.deepEqual((await post('history')).rows,history.rows);
-  const unsent=await planFor([input])
-  assert.equal((await post('jobs',{planId:unsent.id,budgetMonth:'2026-11'})).status,'running')
+  const corporate=await post('plans',{batchId:newBatch,epoch,rows:[{...rows[0],source:reupload.source,category:'learning'}]})
+  assert.equal(corporate.results[0].date,receipt.date)
+  assert.equal(corporate.results[0].status,'eligible')
+  assert.equal(corporate.results[0].testDate,undefined)
+  assert.equal((await post('jobs',{planId:corporate.id})).status,'running')
   assert.equal((await post('logout')).ok,true)
   assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM web_receipt_state WHERE kind='plan' OR kind LIKE 'ocr-%'").first()).n,0)
   assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM web_receipt_state WHERE kind='job'").first()).n,0)

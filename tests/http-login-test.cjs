@@ -106,6 +106,16 @@ async function main(){
   assert.equal(calls.length,4)
   assert(!JSON.stringify(state).includes('sample&value'))
   assert(!state.http.session)
+  const existing={session:'active',expiresAt:Date.now()+3600000}
+  calls=[]
+  queue=[page(logout,cookie('rotated')),page(denied)]
+  assert.equal(await test.verify(existing),true)
+  assert.equal(existing.session,'rotated')
+  assert.equal(await test.verify(existing),false)
+  assert.deepEqual(calls.map(c=>c.headers.cookie),['PION_JSESSIONID=active','PION_JSESSIONID=rotated'])
+  assert.ok(calls.every(c=>c.method==='GET'&&c.url===origin+'/main/Main.do'))
+  assert.equal(await test.verify({...existing,expiresAt:Date.now()-1}),false)
+  assert.equal(calls.length,2)
   for(const [first,second] of [
     [page('<title>main</title>'),page('<form>unrecognized</form>')],
     [page(denied+logout),page(form,cookie('gone','; Max-Age=0'))],

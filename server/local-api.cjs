@@ -12,7 +12,10 @@ async function configure(options) {
   const teamSettings = options.teamSettings ?? readTeamSettings()
   const employeeDB=options.employeeDB || await openLocalDatabase(employeeDatabaseFile)
   const sheetLog=options.enableSheetLog ? require('./sheet-log.cjs').localSheetLog(employeeDB) : null
-  return { webGateway, teamSettings, DB:await openLocalDatabase(), employeeDB, sheetLog }
+  const vault=options.vault || (options.enableSheetLog ? await require('./receipt-vault.cjs').openVault() : null)
+  const {sweep}=await import('./receipt-book.mjs')
+  if(vault)await sweep(vault)
+  return { webGateway, teamSettings, DB:await openLocalDatabase(), employeeDB, sheetLog, vault, sweep }
 }
 
 function createLocalApi(options={}) {
@@ -29,7 +32,7 @@ function createLocalApi(options={}) {
       res.end(JSON.stringify(initial?(route==='status'?{phase:'idle'}:{ok:true}):{message:'휴대폰에서 실제 인트라넷에 로그인하려면 이 기기가 신뢰하는 HTTPS 개발 주소로 접속해 주세요.'}))
       return
     }
-    const { webGateway, teamSettings, DB, employeeDB, sheetLog } = await (runtime ||= configure(options))
+    const { webGateway, teamSettings, DB, employeeDB, sheetLog, vault } = await (runtime ||= configure(options))
     const headers = new Headers(req.headers)
     // Local requests do not receive the production dispatcher's trusted identity.
     headers.delete('oai-authenticated-user-id')
@@ -44,12 +47,9 @@ function createLocalApi(options={}) {
     const request = new Request(url, { method:req.method,headers,
       ...(['GET','HEAD'].includes(req.method)?{}:{body:Buffer.concat(chunks)}) })
     const response = await webGateway(request,{
-      DB, employeeDB, sheetLog, RECEIPT_TEAM_MEMBERS_JSON:teamSettings, OPENAI_API_KEY:process.env.OPENAI_API_KEY,
+      DB, employeeDB, sheetLog, vault, RECEIPT_TEAM_MEMBERS_JSON:teamSettings, OPENAI_API_KEY:process.env.OPENAI_API_KEY,
       httpClaims:true,RECEIPT_BUDGET_ENTRY_METHOD:process.env.RECEIPT_BUDGET_ENTRY_METHOD,
       RECEIPT_BUDGET_ENTRY_VERB:process.env.RECEIPT_BUDGET_ENTRY_VERB,
-      RECEIPT_READONLY_TEST_BUDGET:process.env.RECEIPT_READONLY_TEST_BUDGET,
-      RECEIPT_TEST_SAVE_BUDGET:process.env.RECEIPT_TEST_SAVE_BUDGET,
-      RECEIPT_READONLY_TEST_EMPLOYEE:process.env.RECEIPT_READONLY_TEST_EMPLOYEE,
       localLogin:login,
       logLoginFailure: trace => console.info('[OpenAI login trace]', JSON.stringify(trace)),
       OPENAI_OCR_MODEL:process.env.OPENAI_OCR_MODEL,
@@ -62,14 +62,26 @@ function createLocalApi(options={}) {
     res.end(JSON.stringify({message:'로컬 API를 실행하지 못했습니다.'}))
   }
   }
+  let cleanup
   handleLocal.startLog=async()=>{
-    const {sheetLog}=await (runtime ||= configure(options))
+    const {sheetLog,vault,sweep}=await (runtime ||= configure(options))
+    if(vault){
+      const schedule=()=>{
+        const day=86400000
+        cleanup=setTimeout(async()=>{
+          try{await sweep(vault)}catch{console.warn('영수증 만료 내역 정리 실패')}
+          schedule()
+        },day-((Date.now()+9*3600000)%day)+50)
+        cleanup.unref()
+      }
+      schedule()
+    }
     if(sheetLog){
       sheetLog.start()
       console.log('Google Sheets · 법인카드 청구 기록 사용')
     }
   }
-  handleLocal.stopLog=()=>runtime?.then(({sheetLog})=>sheetLog?.stop(),()=>{})
+  handleLocal.stopLog=()=>runtime?.then(({sheetLog})=>{clearTimeout(cleanup);sheetLog?.stop()},()=>{})
   return handleLocal
 }
 module.exports = createLocalApi()

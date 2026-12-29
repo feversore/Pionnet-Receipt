@@ -5,7 +5,14 @@ const {JWT}=require('google-auth-library')
 const folder=path.join(__dirname,'..','Pionnet-Config')
 const configFile=path.join(folder,'google-sheets.json')
 const headers=['등록일시','이름','계정항목','결제일','가맹점명','결제금액','카드 뒤 4자리','기록 ID']
+const legacyHeaders=headers.filter((_,i)=>i!==5)
 
+function sheetLayout(first){
+  if(!first?.length)return 'empty'
+  if(headers.every((h,i)=>first[i]===h))return 'current'
+  if(legacyHeaders.every((h,i)=>first[i]===h))return 'legacy'
+  return 'unknown'
+}
 function settings(){
   if(!fs.existsSync(configFile))return null
   const {spreadsheetId,baseYear}=JSON.parse(fs.readFileSync(configFile,'utf8'))
@@ -74,40 +81,57 @@ async function appendVerified(api,config,entry){
   const requests=[]
   let sheetId=tab?.sheetId
   let empty=true
+  let legacy=false
   const known=new Set()
   if(tab){
-    if(tab.sheetType!=='GRID' || tab.gridProperties.columnCount<headers.length)throw Error('LAYOUT')
-    const [first]=await api.values(title,'A1:H1')
-    empty=!first?.length
+    if(tab.sheetType!=='GRID' || tab.gridProperties.columnCount<legacyHeaders.length)throw Error('LAYOUT')
+    const last=tab.gridProperties.columnCount===7?'G':'H'
+    const [first]=await api.values(title,'A1:'+last+'1')
+    const layout=sheetLayout(first)
+    if(layout==='unknown')throw Error('LAYOUT')
+    empty=layout==='empty'
+    legacy=layout==='legacy'
     if(empty){
-      if((await api.values(title,'A2:H')).length)throw Error('LAYOUT')
+      if((await api.values(title,'A2:'+last)).length)throw Error('LAYOUT')
     }else{
-      if(!headers.every((h,i)=>first[i]===h))throw Error('LAYOUT')
-      for(const [id] of await api.values(title,'H2:H'))if(id)known.add(id)
+      for(const [id] of await api.values(title,legacy?'G2:G':'H2:H'))if(id)known.add(id)
     }
   }else{
     sheetId=1
     while(tabs.some(t=>t.sheetId===sheetId))sheetId++
     requests.push({addSheet:{properties:{sheetId,title}}})
   }
-  const missing=entry.rows.filter(row=>!known.has(row[7]))
+  // Older queued rows have no amount. Never invent a payment amount for them.
+  const missing=entry.rows.map(row=>row.length===7?[...row.slice(0,5),'',...row.slice(5)]:row)
+    .filter(row=>!known.has(row[7]))
   if(!missing.length)return
+  if(legacy || tab?.gridProperties.columnCount===7){
+    // Shift the existing card and ID columns together, preserving all historical rows.
+    requests.push({insertDimension:{range:{sheetId,dimension:'COLUMNS',startIndex:5,endIndex:6},inheritFromBefore:true}})
+  }
+  if(legacy){
+    requests.push({updateCells:{start:{sheetId,rowIndex:0,columnIndex:5},
+      rows:[cells([headers[5]],true)],fields:'userEnteredValue,userEnteredFormat'}})
+  }
   if(empty){
     // Keep the heading in row 1 even if another column contains a note below it.
     requests.push({updateCells:{start:{sheetId,rowIndex:0,columnIndex:0},
       rows:[cells(headers,true)],fields:'userEnteredValue,userEnteredFormat'}})
     requests.push({updateSheetProperties:{properties:{sheetId,gridProperties:{frozenRowCount:1}},fields:'gridProperties.frozenRowCount'}})
+  }
+  if(empty||legacy){
     requests.push({updateDimensionProperties:{range:{sheetId,dimension:'COLUMNS',startIndex:7,endIndex:8},
       properties:{hiddenByUser:true},fields:'hiddenByUser'}})
-    for(const [i,pixelSize] of [180,105,135,120,220,115,130].entries()){
+    for(const [i,pixelSize] of [180,105,135,120,220,120,130].entries()){
+      if(legacy&&i!==5)continue
       requests.push({updateDimensionProperties:{range:{sheetId,dimension:'COLUMNS',startIndex:i,endIndex:i+1},
         properties:{pixelSize},fields:'pixelSize'}})
     }
   }
   const rows=missing.map(row=>cells(row))
   requests.push({appendCells:{sheetId,rows,fields:'userEnteredValue,userEnteredFormat'}})
-  // One atomic batch. On a lost response the next attempt reads column H first.
+  // One atomic batch. On a lost response the next attempt reads the hidden ID first.
   await api.update(requests)
 }
 
-module.exports={headers,settings,client,reason,appendVerified,folder}
+module.exports={headers,sheetLayout,settings,client,reason,appendVerified,folder}

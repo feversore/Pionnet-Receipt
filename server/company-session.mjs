@@ -20,6 +20,8 @@ async function cipher(secret,employee){
     {name:'AES-GCM',length:256},false,['encrypt','decrypt'])
 }
 export async function sealSession(secret,employee,state){
+  // Session cookies have no timestamp. Infinity would serialize to null.
+  if(state.expiresAt===Infinity)state={...state,expiresAt:Number.MAX_SAFE_INTEGER}
   const iv=crypto.getRandomValues(new Uint8Array(12))
   const body=await crypto.subtle.encrypt({name:'AES-GCM',iv},await cipher(secret,employee),utf8.encode(JSON.stringify(state)))
   return {iv:base64(iv),body:base64(body)}
@@ -76,7 +78,7 @@ export function budgetClient(state,persist,fetchCompany=fetch){
     })
     const old=state.session,until=state.expiresAt
     login.updateSession(state,{'set-cookie':resp.headers.getSetCookie?.() ?? resp.headers.getAll?.('Set-Cookie') ?? []},path.split('?')[0])
-    state.expiresAt=Math.min(until,state.expiresAt)
+    state.expiresAt=Math.min(state.followExpiry?Number.MAX_SAFE_INTEGER:until,state.expiresAt)
     if(!state.session || state.expiresAt<=Date.now() || [401,403].includes(resp.status))throw expired()
     if(old!==state.session || until!==state.expiresAt)await persist(state)
     if(resp.status!==200){
